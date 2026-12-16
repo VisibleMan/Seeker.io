@@ -1,0 +1,7 @@
+; Minecraft server (Oracle game machine). Import in Cloudflare DNS > Records > Import and export.
+; All three are DNS only (grey cloud, NOT proxied): Cloudflare cannot proxy Minecraft, and its free
+; certificate does not cover *.mc.parshwa.blog (the web views get a Let's Encrypt certificate from nginx instead).
+$ORIGIN parshwa.blog.
+mc.parshwa.blog.	1	IN	A	129.146.250.114 ; cf_tags=cf-proxied:false
+trackmap.mc.parshwa.blog.	1	IN	A	129.146.250.114 ; cf_tags=cf-proxied:false
+railwayapi.mc.parshwa.blog.	1	IN	A	129.146.250.114 ; cf_tags=cf-proxied:false

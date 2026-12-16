@@ -174,6 +174,30 @@ master_addr() {
     printf '%s' "$a"
 }
 
+# A game machine whose master runs on another machine has this file (written by
+# scripts/connect-game-host.sh): where the master is, the keys, its certificate.
+remote_master() { [ -f "$RS_SECRETS_DIR/remote-master.env" ]; }
+remote_get() { env_get "$RS_SECRETS_DIR/remote-master.env" "$1"; }
+
+# the settings of the host agent (scripts/common/host-agent.js): written by build.sh, and again by
+# oracle-finish-game.sh, so that a new master address reaches it without a build
+write_host_agent_env() {
+    local d="$RS_TARGET/host-agent"
+    mkdir -p "$d"
+    (
+        umask 077
+        {
+            echo "MASTER_ADDR=$(remote_get MASTER_ADDR)"
+            echo "MASTER_PORT=$(remote_get MASTER_PORT)"
+            echo "MASTER_TLS_NAME=$(remote_get MASTER_TLS_NAME)"
+            echo "MASTER_CA=$(remote_get MASTER_CA)"
+            echo "SERVER_SECRET=$(remote_get WRITE_KEY)"
+            echo "RESTART_ONE=$RS_COMMON_DIR/restart-one.sh"
+            echo "WS_MODULE=$RS_TARGET/gardn/node_modules/ws"
+        } >"$d/.env"
+    )
+}
+
 load_servers() {
     SV_NAME=()
     SV_KIND=()
@@ -186,6 +210,8 @@ load_servers() {
     local name kind arg port host
     while read -r name kind arg port host; do
         case "$name" in '' | '#'*) continue ;; esac
+        # the master is on another machine: not built or started here
+        if [ "$kind" = master ] && remote_master; then continue; fi
         # a space inside the arg column shifts every column after it
         if [ "$port" != "-" ] && ! [[ "$port" =~ ^[0-9]+$ ]]; then
             die "servers.conf: the port of \"$name\" is \"$port\", not a number. Several cmake options go in one column separated by commas (-DPVP=1,-DCTF=1), not spaces"
@@ -317,7 +343,7 @@ GARDN_WS_URL=wss://game.$domain/gardn/
 EOF
 
     local master_example="$RS_ROOT/rrolf/MasterServer/c/.env.example"
-    if [ ! -f "$RS_SECRETS_DIR/master.env" ] && [ "$RS_DRY_RUN" != 1 ]; then
+    if ! remote_master && [ ! -f "$RS_SECRETS_DIR/master.env" ] && [ "$RS_DRY_RUN" != 1 ]; then
         log "creating template $RS_SECRETS_DIR/master.env (secrets generated)"
         cat "$master_example" >"$RS_SECRETS_DIR/master.env"
         chmod 600 "$RS_SECRETS_DIR/master.env"
@@ -389,6 +415,14 @@ EOF
 
 check_secrets_ready() {
     [ -d "$RS_SECRETS_DIR" ] || die "no $RS_SECRETS_DIR: run scripts/$RS_OS/setup.sh first"
+    if remote_master; then
+        local k
+        for k in MASTER_ADDR MASTER_PORT MASTER_TLS_NAME MASTER_CA WRITE_KEY; do
+            [ -n "$(remote_get $k)" ] || die "remote-master.env has no $k"
+        done
+        [ -f "$(remote_get MASTER_CA)" ] || die "the master certificate $(remote_get MASTER_CA) is missing"
+        return 0
+    fi
     [ -f "$RS_SECRETS_DIR/master.env" ] || die "missing $RS_SECRETS_DIR/master.env"
     local db_type uri
     db_type="$(env_get "$RS_SECRETS_DIR/master.env" DB_TYPE)"
@@ -529,6 +563,11 @@ compose_env() {
             else
                 env_set "$env_file" RESTART_COMMAND "\"$RS_COMMON_DIR/restart-one.sh\" {name}"
             fi
+            # only this many rrolf servers run at once: the master starts one when a player
+            # asks for it, and it stops itself when empty. MAX_GAME_SERVERS=0 in
+            # common.env: all of them always run
+            env_set "$env_file" ON_DEMAND_MAX "$(common_get MAX_GAME_SERVERS 2)"
+            env_set "$env_file" START_COMMAND "\"$RS_COMMON_DIR/restart-one.sh\" {name}"
             # split mode: the other machine's game servers reach this master over the LAN
             if [ "$(split_role)" = mac ]; then
                 env_set "$env_file" BIND_ADDRESS ""
@@ -546,12 +585,23 @@ compose_env() {
             ;;
         rrolf)
             {
-                echo "SERVER_SECRET=$(env_get "$RS_SECRETS_DIR/master.env" SERVER_SECRET)"
-                echo "RR_API_HOST=$(master_addr)"
-                echo "RR_API_PORT=$(common_get MASTER_PORT)"
-                echo "RR_API_TLS=$(common_get MASTER_TLS)"
+                if remote_master; then
+                    echo "SERVER_SECRET=$(remote_get WRITE_KEY)"
+                    echo "RR_API_HOST=$(remote_get MASTER_ADDR)"
+                    echo "RR_API_PORT=$(remote_get MASTER_PORT)"
+                    echo "RR_API_TLS=1"
+                    echo "RR_API_TLS_NAME=$(remote_get MASTER_TLS_NAME)"
+                    echo "RR_API_CA=$(remote_get MASTER_CA)"
+                else
+                    echo "SERVER_SECRET=$(env_get "$RS_SECRETS_DIR/master.env" SERVER_SECRET)"
+                    echo "RR_API_HOST=$(master_addr)"
+                    echo "RR_API_PORT=$(common_get MASTER_PORT)"
+                    echo "RR_API_TLS=$(common_get MASTER_TLS)"
+                fi
                 # the master knows the server by this name (chat, restarts)
                 echo "RR_SERVER_NAME=$name"
+                [ "$(common_get MAX_GAME_SERVERS 2)" = 0 ] ||
+                    echo "RR_IDLE_SHUTDOWN_SECONDS=$(common_get IDLE_SHUTDOWN_SECONDS 30)"
                 cat "$RS_SECRETS_DIR/$name.env"
             } >"$env_file"
             ;;
@@ -559,8 +609,15 @@ compose_env() {
             local scheme=http
             [ "$(common_get MASTER_TLS)" = 1 ] && scheme=https
             {
-                echo "SERVER_SECRET=$(env_get "$RS_SECRETS_DIR/master.env" SERVER_SECRET)"
-                echo "MASTER_URL=$scheme://$(common_get MASTER_HOST):$(common_get MASTER_PORT)"
+                if remote_master; then
+                    echo "SERVER_SECRET=$(remote_get WRITE_KEY)"
+                    echo "MASTER_URL=https://$(remote_get MASTER_ADDR):$(remote_get MASTER_PORT)"
+                    echo "MASTER_TLS_NAME=$(remote_get MASTER_TLS_NAME)"
+                    echo "MASTER_CA=$(remote_get MASTER_CA)"
+                else
+                    echo "SERVER_SECRET=$(env_get "$RS_SECRETS_DIR/master.env" SERVER_SECRET)"
+                    echo "MASTER_URL=$scheme://$(common_get MASTER_HOST):$(common_get MASTER_PORT)"
+                fi
                 cat "$RS_SECRETS_DIR/$name.env"
             } >"$env_file"
             ;;

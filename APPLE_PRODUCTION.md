@@ -46,7 +46,7 @@ Install the build from TestFlight (internal testing) and tick every line. Fix an
 | Sign in with Apple | the Apple sheet opens (Safari-style sheet), returns to the game, a new user is asked for a username and a password |
 | Sign in with Apple, **Hide My Email** | works; a password reset for it mails the code |
 | Sign in with Google and Discord | the same: sheet, back to the game |
-| Play 5 minutes | no crash, chat works (level 3 or more), leaderboard opens at `/leaderboard` |
+| Play 5 minutes | no crash, **no chat bar and no voice icon** (Parshwaznia), leaderboard opens at `/leaderboard` |
 | A link to another site | opens in Safari, not inside the game |
 | Airplane mode, then reopen | no crash (a blank game page is allowed) |
 | **Account > Manage account** | `/account` opens: username, email, linked sign-ins |
@@ -66,14 +66,17 @@ Install the build from TestFlight (internal testing) and tick every line. Fix an
 
 ## 4. Age rating (App Information > Age Rating > Edit)
 
-Apple's questionnaire gets rewritten every year or two; answer **honestly** whatever the exact wording is. For Rysteria:
+Apple replaced the old 4+/9+/12+/17+ ratings with **4+, 9+, 13+, 16+ and 18+** and a longer questionnaire (answers were due
+31 January 2026: until they are in, App Store Connect blocks new submissions), and **since 16 November 2026** it asks a few more
+content descriptors (for example a declaration about shared real-world location: answer **No**, the game never uses location).
+Answer **honestly** whatever the exact wording is. For Rysteria:
 
 | Topic | Answer |
 |---|---|
 | Violence, cartoon or fantasy | **Infrequent or mild** (flowers and bugs fight; no blood) |
 | Violence, realistic / graphic / sexual content / nudity / profanity / horror / drugs / alcohol / tobacco / gambling / contests | **None** |
 | Unrestricted web access | **No** (the app opens one game; other links go to Safari) |
-| Messaging and chat / user-generated content | **Yes** (players chat; it is filtered) |
+| Messaging and chat / user-generated content | **No** (chat and voice chat are switched off inside the iOS app; players only have a user name) |
 | Advertising | **No** |
 | Loot boxes or purchases | **No** (nothing is sold) |
 | Medical / health | No |
@@ -130,7 +133,6 @@ no text added that is not in the game, no other platform's names (no "Android", 
 |---|---|---|---|
 | Contact Info: Email Address | Yes | No | App Functionality |
 | Contact Info: Name (the display name Apple/Google/Discord gave) | Yes | No | App Functionality |
-| User Content: Other User Content (chat messages) | Yes | No | App Functionality |
 | Identifiers: User ID | Yes | No | App Functionality |
 | Usage Data: Product Interaction (gameplay progress and scores) | Yes | No | App Functionality |
 
@@ -169,9 +171,9 @@ some progress. Write its username and password in the fields. Keep that account 
 > and the username typed back, then permanently deletes the account and its data and revokes the Sign in with Apple
 > token. Please use a different account for this test, or tell us and we will make another demo account.
 >
-> USER-GENERATED CONTENT (1.2): in-game chat needs level 3, is filtered for objectionable words, and abusive players
-> are removed; players report abuse to the address in our Privacy Policy (https://game.parshwa.blog/privacy), which we
-> answer and act on within 24 hours.
+> USER-GENERATED CONTENT (1.2): the iOS app has no chat and no voice chat (both are switched off when the game runs inside
+> the app), so players can not send each other messages. Players only see each other's user names, and abuse of a user name can
+> be reported to the address in our Privacy Policy (https://game.parshwa.blog/privacy).
 >
 > The app uses the system browser sheet (ASWebAuthenticationSession) for Google, Discord and Apple sign-in and opens
 > every other link in Safari. It does not collect data beyond what the Privacy Policy states, uses no ads or tracking,
@@ -210,7 +212,7 @@ mistake, you may **reply and argue politely** or use *Appeal* (App Review Board)
 | **2.1** "app crashed / server did not respond" | the servers were down: say they are 24/7, check `/health`, ask them to retry; fix the cause |
 | **2.1** "needs a demo account" / "could not sign in" | your demo account's email was unconfirmed or the password was wrong: fix and reply with the working login |
 | **4.2** "minimum functionality, a repackaged website" | reply: *"Rysteria is a real-time multiplayer game with its own accounts, progress, leaderboards and live servers. The app is an iOS front end of that game (like other online games that load from servers), adds system sign-in (Sign in with Apple, Google, Discord) and account management, and can not work offline because the game world is online."* If they insist, add something native (a no-connection screen, haptics) and resubmit |
-| **1.2** "no way to report / block users" | add a **Report** button in the game (ask me to build it) and say chat is filtered; or explain the report address in the notes |
+| **1.2** "no way to report / block users" | the game has **no in-game Report or Block button** yet: either turn chat off inside the apps (the user agent contains `RysteriaApp`) or build Report + Block in the game clients. See `phones/SUBMIT.md`, "Decisions" |
 | **5.1.1(v)** "account deletion" | point to Account > Manage account > Delete my account (steps are in the notes) |
 | **4.8** "login services" | Sign in with Apple is offered on the login page; check it shows (Apple keys set on the master) |
 | **5.1.1** "privacy policy" | the URL is `https://game.parshwa.blog/privacy`; check it opens, and the label answers (7) match it |

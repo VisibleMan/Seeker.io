@@ -14,8 +14,8 @@ set -uo pipefail
 : "${SUBNET_ID:=ocid1.subnet.oc1.phx.aaaaaaaaxndz5k7su7arej4gmfue25mpizg43huq33q2yshjtljatvppwdfa}"   # "servers" 10.0.1.0/24, the PUBLIC subnet
 : "${SSH_KEY_FILE:=$HOME/.ssh/id_c1.pub}"   # public key put on the instance (login: opc)
 : "${DISPLAY_NAME:=game}"
-: "${OCPUS:=1}"                  # A1.Flex: 1-4 on the free tier
-: "${MEMORY_GB:=6}"              # 1-24 on the free tier (up to 6 GB per OCPU)
+: "${OCPUS:=2}"                  # A1.Flex: 1-4 on the free tier
+: "${MEMORY_GB:=12}"             # 1-24 on the free tier (up to 6 GB per OCPU)
 : "${BOOT_VOLUME_GB:=}"          # empty = the image default (~47 GB). A number = that size (50 minimum, 200 free in total)
 : "${IMAGE_ID:=}"                # empty = the newest Oracle Linux 9 aarch64 image
 : "${USER_DATA_FILE:=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oracle-cloud-init-game.sh}"   # cloud-init script ("" = none)

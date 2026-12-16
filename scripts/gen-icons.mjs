@@ -17,13 +17,21 @@
 // The pages ask for /icons/rysteria/.. and /icons/gardn/.., so OUT is <client folder>/icons.
 // Without Chrome (or when the games do not draw) nothing is written and the exit code is
 // 1: the build only warns, the pages show the plain coloured tile.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+// Node 20 (Oracle Linux) has no global WebSocket unless asked for: run again with the flag
+if (typeof WebSocket === "undefined" && !process.env.GEN_ICONS_REEXEC) {
+    const r = spawnSync(process.execPath, ["--experimental-websocket", fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+        { stdio: "inherit", env: { ...process.env, GEN_ICONS_REEXEC: "1" } });
+    process.exit(r.status ?? 1);
+}
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (v.startsWith("--") ? [...a, [v.slice(2), all[i + 1]]] : a), []));
-const rrolfDir = args.rrolf, gardnDir = args.gardn, out = args.out;
+const rrolfDir = args.rrolf && path.resolve(args.rrolf), gardnDir = args.gardn && path.resolve(args.gardn), out = args.out && path.resolve(args.out);
 if (!rrolfDir || !gardnDir || !out) {
     console.error("usage: node scripts/gen-icons.mjs --rrolf DIR --gardn DIR --out DIR [--chrome PATH]");
     process.exit(2);
@@ -50,7 +58,9 @@ const base = "http://127.0.0.1:" + server.address().port;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const profile = path.join(process.env.TMPDIR || "/tmp", "gen-icons-profile-" + process.pid);
 const chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile, "--no-first-run",
-    "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    // the games draw on a 2D canvas: no GPU needed. On Linux (aarch64 especially) the software GL
+    // process crashes, so there the page is drawn by the CPU only
+    ...(process.platform === "linux" ? ["--disable-gpu"] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 // Chrome says where its debugging port is on stderr
 const port = await new Promise((resolve, reject) => {
     let log = "";
@@ -65,7 +75,10 @@ try {
     const ws = new WebSocket(tabs.find((t) => t.type === "page").webSocketDebuggerUrl);
     await new Promise((r) => (ws.onopen = r));
     let id = 0; const waiting = new Map();
-    ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } };
+    ws.onmessage = (m) => { const d = JSON.parse(m.data);
+        if (process.env.GEN_ICONS_DEBUG && d.method) console.error("event:", d.method);
+        if (process.env.GEN_ICONS_DEBUG && d.method === "Runtime.consoleAPICalled") console.error("page:", d.params.args.map((a) => a.value ?? a.description).join(" "));
+        if (process.env.GEN_ICONS_DEBUG && d.method === "Runtime.exceptionThrown") console.error("page exception:", JSON.stringify(d.params.exceptionDetails).slice(0, 400)); if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } };
     const send = (method, params = {}) => new Promise((r) => { const i = ++id; waiting.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
     await send("Page.enable"); await send("Runtime.enable");
     // gardn goes to the log in page when it finds no login, the picture needs none

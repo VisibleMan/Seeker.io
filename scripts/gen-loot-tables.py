@@ -212,6 +212,7 @@ w("")
 cc = r'''
 #include <Shared/StaticData.hh>
 #include <cstdio>
+#include <string>
 static char const *RN[] = {"Common","Unusual","Rare","Epic","Legendary","Mythic","Unique"};
 int main() {
     for (MobID::T id = 0; id < MobID::kNumMobs; ++id) {
@@ -220,6 +221,10 @@ int main() {
         for (uint32_t i = 0; i < m.drops.size(); ++i) {
             PetalData const &p = PETAL_DATA[m.drops[i]];
             printf("D\t%s\t%s\t%.8g\n", p.name, RN[p.rarity], MOB_DROP_CHANCES[id][i]);
+        }
+        for (FixedDrop const &d : m.fixed_drops) {
+            PetalData const &p = PETAL_DATA[d.id];
+            printf("D\t%s%s\t%s\t%.8g\n", p.name, d.count > 1 ? (std::string(" x") + std::to_string(d.count)).c_str() : "", RN[p.rarity], d.chance);
         }
     }
     return 0;

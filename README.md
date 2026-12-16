@@ -295,6 +295,16 @@ MongoDB: `db.accounts.updateOne({username_lower: "yourname"}, {$set: {is_dev: tr
 
 (Log out and back in, or reconnect, to pick it up.)
 
+The same flag opens the **Developer menu of Parshwaznia** (gardn): a `DEV` button top left under the voice
+chat (or the `\` key), in every game mode, only for these accounts. The menu has two modes. With the **dev
+skin on** every tool works: set the level or score, get petals, summon mobs (also bosses and the unique
+mobs), clear them, be invincible, reload petals, **Drops** (turn the drops of your flower off: nobody gets
+anything from your death, no petals, no score for the killer, no leaderboard kill; or choose
+the petal it drops and how many) and **Restore** (give an account a save from a list of petal ids; it
+replaced the chat commands `/summon` and `/restore`, which are gone together with `SUMMON_PASSWORD`). With
+the skin off a developer plays like anybody else. Using the tools in a real mode (not the sandbox) stops
+that player's kills and scores from being kept (the saves are still made). The old dev password only gives the skin, nothing else.
+
 A tag, the word shown beside a player in Parteria, is set the same way. `Spider` also gives the
 flower the legs of a spider (`Shared/Tags.h` lists the tags):
 

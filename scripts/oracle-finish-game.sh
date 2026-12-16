@@ -11,7 +11,8 @@
 #   1. switches the pushed secrets from "cloudflared tunnel" to "nginx on this machine":
 #      CLOUDFLARED_ENABLED=0, no database copier here (it lives on the database instance).
 #      The https:// client URLs and TRUST_PROXY_HEADER=CF-Connecting-IP stay as they are for the tunnel:
-#      nginx takes the tunnel's place. Every port of servers.conf is ALSO open on the machine's IP.
+#      nginx takes the tunnel's place. The ports of servers.conf are NOT open on the machine's IP:
+#      nginx (443, Cloudflare only) is the only way in.
 #   2. writes /etc/nginx/conf.d/rysteria.conf from scripts/common/servers.conf: one server block per
 #      public hostname (<host>.<DOMAIN>) that proxies to the server's port on 127.0.0.1, websockets included.
 #      Certificate: /etc/nginx/origin.pem + origin.key (a Cloudflare Origin certificate) when you put them
@@ -36,7 +37,8 @@ for a in "$@"; do
 done
 
 S="$HOME/.rysteria-secrets"
-[ -f "$S/master.env" ] || die "no $S/master.env: run scripts/push-secrets.sh from your Mac first (or ./quick-deploy-oracle.sh game)"
+# remote-master.env (scripts/connect-game-host.sh): the master server is on the database machine, no master.env here
+remote_master || [ -f "$S/master.env" ] || die "no $S/master.env: run scripts/push-secrets.sh from your Mac first (or ./quick-deploy-oracle.sh game)"
 C="$S/common.env"
 DOMAIN="$(env_get "$C" DOMAIN)"
 [ -n "$DOMAIN" ] || die "DOMAIN is not set in $C"
@@ -45,22 +47,34 @@ DOMAIN="$(env_get "$C" DOMAIN)"
 log "secrets: no cloudflared, no database copier on this machine"
 env_set "$C" CLOUDFLARED_ENABLED 0
 env_set "$C" REMOTE_COPY_NODE ""
-# reachable on the machine's IP as well: master + edge listen on every interface (rrolf and gardn already do),
-# the host firewall opens every port of servers.conf, the OCI security list has the same ports. The client
-# code is NOT changed: it still points at the website (https://api-game.<domain>, wss://game.<domain>/gardn/)
-env_set "$S/master.env" BIND_ADDRESS ""
+# the servers listen on every interface, but the host firewall keeps their ports closed: a client that could
+# reach them directly would skip Cloudflare and could forge CF-Connecting-IP. The client code points at the
+# website (https://api-game.<domain>, wss://game.<domain>/gardn/)
+remote_master || env_set "$S/master.env" BIND_ADDRESS ""
 touch "$S/edge.env"; chmod 600 "$S/edge.env"; env_set "$S/edge.env" EDGE_BIND "0.0.0.0"
 for p in $(awk '$1 !~ /^#/ && $4 ~ /^[0-9]+$/ { print $4 }' scripts/common/servers.conf); do
-    sudo firewall-cmd --permanent --add-port="$p/tcp" >/dev/null
+    sudo firewall-cmd --permanent --remove-port="$p/tcp" >/dev/null 2>&1 || true
 done
 sudo firewall-cmd --reload >/dev/null
 # the servers' .env files are written from the secrets by build.sh: write them again now (also with --no-build)
 ( detect_platform; load_servers
   for ((i = 0; i < ${#SV_NAME[@]}; i++)); do
       [ -d "$RS_TARGET/${SV_NAME[$i]}" ] && compose_env "${SV_NAME[$i]}" "${SV_KIND[$i]}" "$RS_TARGET/${SV_NAME[$i]}"
-  done )
+  done
+  if remote_master && [ -d "$RS_TARGET/host-agent" ]; then write_host_agent_env; fi )
 
 # ------------------------------------------------------------------ 2. nginx
+# Cloudflare's addresses: from cloudflare.com, else the list that was current when this was written
+cf_ranges() {
+    local r
+    r="$( { curl -fsS -m 10 https://www.cloudflare.com/ips-v4; echo; curl -fsS -m 10 https://www.cloudflare.com/ips-v6; } 2>/dev/null | grep -E '^[0-9a-f:.]+/[0-9]+$' || true)"
+    if [ -z "$r" ]; then
+        r="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20
+188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22"
+    fi
+    echo $r
+}
+
 write_nginx() {
     command -v nginx >/dev/null 2>&1 || die "nginx is not installed: run oracle-cloud-init-game.sh first"
     local cert=/etc/nginx/origin.pem key=/etc/nginx/origin.key
@@ -83,6 +97,13 @@ write_nginx() {
     {
         echo "# written by scripts/oracle-finish-game.sh from scripts/common/servers.conf: do not edit"
         echo 'map $http_upgrade $rys_connection { default upgrade; "" close; }'
+        # 443 is open to the whole internet (the Minecraft web views are not behind Cloudflare), so the game
+        # hostnames below only answer Cloudflare: everybody else gets the connection closed
+        echo 'geo $rys_from_cf {'
+        echo '    default 0;'
+        echo '    127.0.0.1/32 1;   # this machine itself (the checks at the end of this script)'
+        for cidr in $(cf_ranges); do echo "    $cidr 1;"; done
+        echo '}'
         echo '# any other hostname (or none): refused'
         echo 'server { listen 443 ssl default_server; ssl_reject_handshake on; }'
         awk '$1 !~ /^#/ && NF >= 5 && $4 ~ /^[0-9]+$/ && $5 != "-" { print $4, $5 }' scripts/common/servers.conf |
@@ -94,6 +115,7 @@ write_nginx() {
 server {
     listen 443 ssl;
     server_name$names;
+    if (\$rys_from_cf = 0) { return 444; }
     ssl_certificate     $cert;
     ssl_certificate_key $key;
     client_max_body_size 8m;
@@ -111,7 +133,15 @@ server {
 EOF
             done
     } >"$tmp"
-    sudo install -m 644 "$tmp" "$conf"; rm -f "$tmp"
+    local mode=644
+    if [ -f "$HOME/.rysteria-secrets/remote-master.env" ]; then
+        sudo install -m 644 "$(sed -n 's/^MASTER_CA=//p' "$HOME/.rysteria-secrets/remote-master.env")" /etc/nginx/rysteria-master-ca.pem
+        sudo setsebool -P httpd_can_network_connect 1 2>/dev/null || true
+        python3 scripts/common/nginx-remote-master.py "$tmp" "$HOME/.rysteria-secrets/remote-master.env" \
+            "$(awk '$1 !~ /^#/ && $2 == "master" { print $4 }' scripts/common/servers.conf)"
+        mode=600 # it holds a key
+    fi
+    sudo install -m $mode "$tmp" "$conf"; rm -f "$tmp"
     sudo rm -f /etc/nginx/conf.d/default.conf
     sudo nginx -t
     sudo systemctl enable nginx >/dev/null 2>&1 || true
@@ -139,8 +169,14 @@ fi
 log "checking"
 bad=0
 if [ "$START" = 1 ]; then
-    code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:55554/health || true)"
-    echo "  master /health on 127.0.0.1:55554: $code  $(curl -s -m 5 http://127.0.0.1:55554/health || true)"
+    if [ -f "$HOME/.rysteria-secrets/remote-master.env" ]; then
+        # the master is elsewhere: asked the way a browser does, through nginx
+        code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "api-game.$DOMAIN:443:127.0.0.1" "https://api-game.$DOMAIN/health" || true)"
+        echo "  master /health through nginx: $code"
+    else
+        code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:55554/health || true)"
+        echo "  master /health on 127.0.0.1:55554: $code  $(curl -s -m 5 http://127.0.0.1:55554/health || true)"
+    fi
     [ "$code" = 200 ] || bad=1
     awk '$1 !~ /^#/ && NF >= 5 && $4 ~ /^[0-9]+$/ && $5 != "-" { print $5 }' scripts/common/servers.conf | tr ',' '\n' | while read -r h; do
         code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' --resolve "$h.$DOMAIN:443:127.0.0.1" "https://$h.$DOMAIN/" || true)"

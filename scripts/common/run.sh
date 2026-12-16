@@ -105,7 +105,10 @@ for kind in master rrolf gardn edge copier; do
             start "$name" ./rysteria-master --env .env
             wait_for_master
             ;;
-        rrolf) start "$name" ./rrolf-server ;;
+        rrolf)
+            # on demand, the master starts them when players ask (MAX_GAME_SERVERS)
+            if [ "$(common_get MAX_GAME_SERVERS 2)" = 0 ]; then start "$name" ./rrolf-server; fi
+            ;;
         gardn) start "$name" node gardn-server.js ;;
         edge) start "$name" node edge.js ;;
         copier)
@@ -116,6 +119,11 @@ for kind in master rrolf gardn edge copier; do
         esac
     done
 done
+
+# the master is on another machine: it asks this to start servers
+if remote_master; then
+    case " ${RS_ONLY:-host-agent} " in *" host-agent "*) start host-agent node host-agent.js ;; esac
+fi
 
 # split mode: the servers of the other machine are reached through these
 for ((i = 0; i < ${#RM_NAME[@]}; i++)); do

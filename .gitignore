@@ -22,3 +22,6 @@ phones/ios/build/
 cloudflare/dist/
 cloudflare/.wrangler/
 .web-build/
+
+# test-server.sh: builds, logs and the test key
+.test-server/

@@ -1,0 +1,62 @@
+# The iOS app: the game code of rrolf/Client compiled natively (no web view for the game), drawn with
+# CoreGraphics. XcodeGen (brew install xcodegen):
+#   ./build-core.sh simulator      # the game code as a static library (device: ./build-core.sh device)
+#   xcodegen && open Rysteria.xcodeproj
+# The library is built by CMake from rrolf/Client (see Client/Native/Host.h for what the app gives it).
+name: Rysteria
+options:
+  bundleIdPrefix: blog.parshwa
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    TARGETED_DEVICE_FAMILY: "1"
+    # the game library is built for arm64 only (Apple silicon simulators, devices)
+    ARCHS: arm64
+    EXCLUDED_ARCHS: x86_64
+    GAME_URL: "https://game.parshwa.blog/"
+    API_HOST: "api-game.parshwa.blog"
+targets:
+  Rysteria:
+    type: application
+    platform: iOS
+    sources: [Rysteria]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: blog.parshwa.rysteria
+        SWIFT_OBJC_BRIDGING_HEADER: Rysteria/Bridging.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../rrolf
+        OTHER_LDFLAGS: [-lrrolf-core]
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/build/core-simulator
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/build/core-device
+    dependencies:
+      - sdk: CoreText.framework
+      - sdk: CoreGraphics.framework
+      - sdk: AuthenticationServices.framework
+      - sdk: WebKit.framework
+    entitlements:
+      path: Rysteria/Rysteria.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
+    info:
+      path: Rysteria/Info.plist
+      properties:
+        CFBundleDisplayName: Rysteria
+        UIRequiresFullScreen: true
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        ITSAppUsesNonExemptEncryption: false
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        # the game is landscape only
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        GameURL: $(GAME_URL)
+        ApiHost: $(API_HOST)
+        # rysteria://oauth: where a Google / Discord sign in comes back to the app
+        CFBundleURLTypes:
+          - CFBundleURLName: blog.parshwa.rysteria
+            CFBundleURLSchemes: [rysteria]

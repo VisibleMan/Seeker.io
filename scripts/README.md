@@ -188,3 +188,34 @@ loadout does instead of playing, and headless Chrome cuts each petal out as a pn
 `/status` and `/gardn/stats` show them. It needs Chrome on the machine that builds the clients (c1); without
 it the build says so and the pages show plain coloured tiles. The Pi gets the icons with the clients
 (`scripts/sync-clients.sh`).
+
+## Master on the database machine, game servers elsewhere
+
+The layout the Oracle machines run now:
+
+* **db machine** (its own reserved public IP): PostgreSQL (localhost only) and the master server. Port 8443 is the
+  master over TLS (every request needs an API key); port 443 is nginx for `api-game.<domain>`, Cloudflare only
+  (`oracle-master-web.sh`). `deploy-master.sh` builds and installs the master (`oracle-master-service.sh` runs
+  there), `make-master-certs.sh` makes its certificate, `oracle-slim-db.sh` turns off what the machine does not need.
+* **game machines**: game servers, gardn, the web edge, nginx and `common/host-agent.js` (starts an rrolf
+  server when the master asks; at most `ON_DEMAND_MAX` = 2 run at once).
+* **keys**: `admin-ui.sh` opens the key page through SSH (passcode). Each game machine gets one "read and write"
+  key (game servers) and one "read only" key (nginx). Revoking a key disconnects what uses it.
+
+Open ports on the db machine: 22, 443, 8443 (`rysteria-master-nsg` in Oracle allows 8443).
+
+A new game machine: make its two keys, run `connect-game-host.sh <user@host>`, add it to
+`secrets/oracle.conf`, then `quick-deploy-oracle.sh`. Only ports 22 and 443 need to be open on it.
+
+## Test sites
+
+`./test-server.sh` (repository root, Linux) builds and runs a test copy of the game servers for anybody with a
+**test key** (make one on the key page, type "Test"). `./test-server.sh rrolf` or `gardn` builds and runs only that game.
+It sets `TEST_SITE=1` (the pages send players to
+`game.<domain>/link.html` to log in) and `MASTER_READONLY=1` (gardn keeps progress to itself).
+
+* The real site hands the test site a **test login**: one day, good only with a test key, refused by real servers,
+  ended by a password change or "log out everywhere". PL-T and PL-P never leave the real site.
+* A test key can check test logins, read those players' saves and the leaderboard top. It cannot write, log
+  anybody in, reach a public route, pose as a game server, or see real chat and squads.
+

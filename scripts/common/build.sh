@@ -152,6 +152,14 @@ for ((i = 0; i < ${#SV_NAME[@]}; i++)); do
     esac
 done
 
+# the master is elsewhere: the program that starts servers when it asks
+if remote_master; then
+    log "host agent (the master is on $(remote_get MASTER_ADDR))"
+    run mkdir -p "$RS_TARGET/host-agent"
+    run cp "$RS_COMMON_DIR/host-agent.js" "$RS_TARGET/host-agent/host-agent.js"
+    [ "$RS_DRY_RUN" = 1 ] || write_host_agent_env
+fi
+
 if [ "$skip_clients" = 0 ]; then
     # the page, fonts, logo and platform.js come from Client/public; the built
     # rrolf-client.js / .wasm replace the copies that may sit there from old builds

@@ -82,6 +82,9 @@ done
 dnf -y module enable nodejs:20 || true
 dnf -y install nodejs npm || echo "!! could not install nodejs"
 
+# Chromium (headless): scripts/gen-icons.mjs draws the petal pictures of the stats pages with it (build.sh)
+dnf -y install chromium || echo "!! could not install chromium: the stats pages get plain tiles"
+
 # emscripten (builds the two WASM clients and the gardn server), as the normal user
 if [ ! -d "$HOME_DIR/emsdk" ]; then
     export EMSDK_PYTHON="$(command -v python3.12 || command -v python3.11)"

@@ -46,6 +46,8 @@ run touch "$RS_RUN/stopping"
 # the database copier first: it is not needed to stop the others, and a copy that is running while the master
 # saves its players would only have to be done again (what it was told to copy is in the local database)
 stop_one copier
+# first, so that it starts nothing while the rest is stopped
+stop_one host-agent
 stop_one cloudflared
 # split mode: the forwarders to the other machine
 for ((i = 0; i < ${#RM_NAME[@]}; i++)); do

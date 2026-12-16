@@ -2,7 +2,8 @@
 # Deploys what is in this folder (committed or not) to the Oracle Cloud machines, one at a time or
 # all at once. Unlike quick-deploy.sh it needs no git push: the files are copied with rsync.
 #
-#   ./quick-deploy-oracle.sh game                  update + build + restart the game machine only
+#   ./quick-deploy-oracle.sh game                  build here + send + restart the game machine only
+#                                                  (scripts/deploy-game.sh: nothing is compiled on it)
 #   ./quick-deploy-oracle.sh db                    update the database machine only (copier service)
 #   ./quick-deploy-oracle.sh all                   both (db first, then game)
 #   ./quick-deploy-oracle.sh game --servers "rrolf-pvp gardn"
@@ -98,24 +99,25 @@ if [ "$CMD" = dns ]; then
     echo
     echo "Zone file for the import: $zone"
     echo
-    echo "SSL/TLS > Overview: encryption mode = Full   (nginx has a self-signed certificate)"
+    echo "SSL/TLS > Overview: encryption mode = Full   (Caddy on the game machine has a self-signed certificate)"
     echo "           better: Full (strict) with an Origin certificate: SSL/TLS > Origin Server > Create Certificate"
     echo "           (hostnames *.$domain, $domain), then on the game machine:"
-    echo "           sudo tee /etc/nginx/origin.pem, sudo tee /etc/nginx/origin.key, ./quick-deploy-oracle.sh game --no-build"
+    echo "           sudo tee /etc/caddy/rysteria-origin.pem, sudo tee /etc/caddy/rysteria-origin.key, ./quick-deploy-oracle.sh game --no-build"
     echo "Network: WebSockets = On (default).  Only these hostnames are needed; no ssh.* record."
     exit 0
 fi
 
 if [ "$CMD" = tunnel ]; then
-    i="$(idx game)"; d="$(idx db)"; dbhost="${M_SSH[$d]#*@}"; port=15432
+    d="$(idx db)"; port=15432
     pidf="${TMPDIR:-/tmp}/oracle-db-tunnel.pid"
     case "${ARG:-start}" in
     stop)
         if [ -f "$pidf" ] && kill -0 "$(cat "$pidf")" 2>/dev/null; then kill "$(cat "$pidf")"; echo "tunnel stopped"; else echo "no tunnel running"; fi; rm -f "$pidf"; exit 0 ;;
     start)
         if nc -z 127.0.0.1 $port 2>/dev/null; then echo "127.0.0.1:$port is already in use (a tunnel is up?)"; exit 0; fi
-        eval "ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 $(opts_for "$i") -L 127.0.0.1:$port:$dbhost:5432 \"${M_SSH[$i]}\""
-        pgrep -f "127.0.0.1:$port:$dbhost:5432" | head -1 >"$pidf"
+        # PostgreSQL listens on the db machine itself only: the tunnel ends there
+        eval "ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 $(opts_for "$d") -L 127.0.0.1:$port:127.0.0.1:5432 \"${M_SSH[$d]}\""
+        pgrep -f "127.0.0.1:$port:127.0.0.1:5432" | head -1 >"$pidf"
         echo "database tunnel up: postgresql://rysteria:<password>@127.0.0.1:$port/rysteria  (stop: $0 tunnel stop)" ;;
     *) die "tunnel start|stop" ;;
     esac
@@ -126,8 +128,8 @@ if [ "$CMD" = status ]; then
     for ((i = 0; i < ${#M_NAME[@]}; i++)); do
         say "${M_NAME[$i]} (${M_ROLE[$i]}, ${M_SSH[$i]})"
         case "${M_ROLE[$i]}" in
-        game) rsh "$i" 'uptime; echo "rysteria: $(XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active rysteria)  nginx: $(systemctl is-active nginx)"; echo "master: $(curl -s -m 5 http://127.0.0.1:55554/health)"; ps -eo pid,etime,args | grep -E "rrolf-server|rysteria-master|gardn-server|edge.js" | grep -v grep | cut -c1-90; cd ~/rysteria-gardn-merged 2>/dev/null && git log --oneline -1' || true ;;
-        db) rsh "$i" 'uptime; free -m | sed -n 2p; echo "postgres: $(systemctl is-active postgresql)  sync: $(systemctl is-active rysteria-db-sync)"; export POSTGRES_URI="$(cat ~/.local-db-uri)"; python3 ~/rysteria-gardn-merged/scripts/common/remote-copy.py --status 2>&1 | tail -15' || true ;;
+        game) rsh "$i" 'uptime; echo "rysteria: $(XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user is-active rysteria)  caddy: $(systemctl is-active caddy)"; echo "master: $(test -f ~/.rysteria-secrets/remote-master.env && echo "on the db machine" || curl -s -m 5 http://127.0.0.1:55554/health)"; ps -eo pid,etime,args | grep -E "rrolf-server|rysteria-master|gardn-server|edge.js" | grep -v grep | cut -c1-90; cd ~/rysteria-gardn-merged 2>/dev/null && git log --oneline -1' || true ;;
+        db) rsh "$i" 'uptime; free -m | sed -n 2p; echo "master: $(systemctl is-active rysteria-master) $(curl -s -m 5 http://127.0.0.1:55554/health)"; echo "postgres: $(systemctl is-active postgresql)  sync: $(systemctl is-active rysteria-db-sync.timer 2>/dev/null || systemctl is-active rysteria-db-sync)"; export POSTGRES_URI="$(cat ~/.local-db-uri)"; python3 ~/rysteria-gardn-merged/scripts/common/remote-copy.py --status 2>&1 | tail -15' || true ;;
         esac
     done
     exit 0
@@ -162,6 +164,12 @@ push_secrets() { # <machine> [files...]
         files=("$ROOT"/secrets/*.env)
         local f; for f in "$ROOT"/secrets/*.p8 "$ROOT"/secrets/apple-domain.txt; do [ -f "$f" ] && files+=("$f"); done
     fi
+    # a game machine whose master is elsewhere never gets the master's secrets
+    if [ "${M_ROLE[$i]}" = game ] && rsh "$i" 'test -f ~/.rysteria-secrets/remote-master.env' 2>/dev/null; then
+        local kept=() x
+        for x in "${files[@]}"; do case "${x##*/}" in master.env | *.p8 | apple-domain.txt) ;; *) kept+=("$x") ;; esac; done
+        files=("${kept[@]}")
+    fi
     act "${M_NAME[$i]}: pushing $(printf '%s ' "${files[@]##*/}")" || return 0
     rsh "$i" 'umask 077; mkdir -p ~/.rysteria-secrets; chmod 700 ~/.rysteria-secrets'
     make_wrapper "$i"
@@ -169,7 +177,7 @@ push_secrets() { # <machine> [files...]
     rsh "$i" 'chmod 600 ~/.rysteria-secrets/*'
 }
 
-has_secrets() { rsh "$1" 'test -f ~/.rysteria-secrets/master.env' 2>/dev/null; }
+has_secrets() { rsh "$1" 'test -f ~/.rysteria-secrets/master.env || test -f ~/.rysteria-secrets/remote-master.env' 2>/dev/null; }
 
 # the files of this repository as they are here now: tracked (submodules too) + new, minus what is deleted
 file_list() {
@@ -177,78 +185,31 @@ file_list() {
     cd "$ROOT"
     { git ls-files --recurse-submodules; git ls-files -o --exclude-standard; } | sort -u | while IFS= read -r f; do
         [ -e "$f" ] && printf '%s\n' "$f"
-    done | grep -v -E '^(secrets/|builds/)' >"$out"
+    done | grep -v -E '^(secrets/|builds/|backup/|ios/)' >"$out"
 }
 
 # ------------------------------------------------------------------ the game machine
 deploy_game() {
+    # everything is built on this Mac (Docker for the x86_64 servers, emscripten for the clients) and
+    # sent: the game machine is too small to compile (scripts/deploy-game.sh --help)
     local i; i="$(idx game)"
-    say "game: ${M_SSH[$i]}"
-    [ "$DRY" = 1 ] || rsh "$i" true || die "can't ssh to ${M_SSH[$i]} (is it up? is port 22 open in the security list?)"
-
-    # 1. setup (once)
-    if [ "$SETUP" = 1 ] || ! rsh "$i" 'test -f /var/log/rysteria-init.done && test -d ~/rysteria-gardn-merged/.git' 2>/dev/null; then
-        if act "setup: installing the toolchain, nginx, emscripten, firewall (10-20 minutes)"; then
-            make_wrapper "$i"
-            rsync -q -e "$WRAP" "$ROOT/scripts/oracle-cloud-init-game.sh" "${M_SSH[$i]}:oracle-cloud-init-game.sh"
-            remote_bg "$i" setup 'sudo bash ~/oracle-cloud-init-game.sh'
-        fi
-    fi
-
-    # 2. code
-    local list; list="$(mktemp)"
-    file_list "$list"
-    if act "copying $(wc -l <"$list" | tr -d ' ') files (rsync: only what differs)"; then
-        make_wrapper "$i"
-        (cd "$ROOT" && rsync -rlpzc --files-from="$list" -e "$WRAP" ./ "${M_SSH[$i]}:rysteria-gardn-merged/") || die "rsync failed"
-    fi
-    rm -f "$list"
-
-    # 3. secrets
-    if [ "$PUSH_SECRETS" = 1 ] || { [ "$DRY" = 0 ] && ! has_secrets "$i"; }; then push_secrets "$i"; else echo "   secrets: already on the machine (--secrets pushes them again)"; fi
-
-    # 4. build, nginx, (re)start
-    if [ -n "$SERVERS" ]; then
-        if [ "$BUILD" = 1 ] && act "build"; then remote_bg "$i" build 'cd ~/rysteria-gardn-merged && scripts/debian/build.sh'; fi
-        if act "restarting only: $SERVERS"; then
-            rsh_stdin "$i" "SERVERS='$SERVERS' bash -l -s" <<'EOF'
-set -e
-cd ~/rysteria-gardn-merged
-source scripts/common/lib.sh; detect_platform; load_servers
-for n in $SERVERS; do
-    if is_running "$n"; then
-        pid="$(cat "$(pid_file "$n")")"; echo "   stopping $n ($pid)"; kill -TERM "$pid" 2>/dev/null || true
-        for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-        kill -KILL "$pid" 2>/dev/null || true
-    fi
-done
-RS_ONLY="$SERVERS" scripts/debian/run.sh 2>&1 | tail -n 8
-EOF
-        fi
-        return 0
-    fi
-    local flags=""
-    [ "$BUILD" = 1 ] || flags="--no-build"
-    [ "$OFF" = 0 ] || flags="$flags --no-start"
-    if [ "$OFF" = 1 ] && act "stopping the game servers (--leave-off)"; then rsh "$i" 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop rysteria' || true; fi
-    if act "nginx + build + restart (scripts/oracle-finish-game.sh $flags)"; then
-        remote_bg "$i" finish "cd ~/rysteria-gardn-merged && scripts/oracle-finish-game.sh $flags"
-    fi
-
-    # 5. PDEV (the give-petals cheat) must never be in a build
-    if [ "$DRY" = 0 ] && [ "$BUILD" = 1 ]; then
-        if rsh "$i" 'cd ~/rysteria-gardn-merged && { ls builds/*/PDEV-BUILD 2>/dev/null; grep -l "^PDEV" builds/.work/*/*/CMakeCache.txt 2>/dev/null; } | head -3' | grep -q .; then
-            die "PDEV is set in a build on the game machine"
-        fi
-        echo "   no PDEV in the build"
+    say "game: ${M_SSH[$i]} (built here, scripts/deploy-game.sh)"
+    local a=(--key "$KEY")
+    [ "$BUILD" = 1 ] || a+=(--no-build)
+    [ "$OFF" = 0 ] || a+=(--no-start)
+    [ "$PUSH_SECRETS" = 0 ] || a+=(--secrets)
+    [ -z "$SERVERS" ] || a+=(--servers "$SERVERS")
+    if act "scripts/deploy-game.sh ${a[*]}"; then
+        if [ "$OFF" = 1 ]; then rsh "$i" 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user stop rysteria' || true; fi
+        "$ROOT/scripts/deploy-game.sh" "${a[@]}"
     fi
 }
 
 # ------------------------------------------------------------------ the database machine
 deploy_db() {
     local i; i="$(idx db)"
-    say "db: ${M_SSH[$i]} (through ${M_JUMP[$i]})"
-    [ "$DRY" = 1 ] || rsh "$i" true || die "can't ssh to the db machine through the game machine (is the game machine up?)"
+    say "db: ${M_SSH[$i]}"
+    [ "$DRY" = 1 ] || rsh "$i" true || die "can't ssh to the db machine"
     if [ "$SETUP" = 1 ] && act "setup: PostgreSQL + sync service (oracle-cloud-init-db.sh)"; then
         make_wrapper "$i"
         rsync -q -e "$WRAP" "$ROOT/scripts/oracle-cloud-init-db.sh" "${M_SSH[$i]}:oracle-cloud-init-db.sh"
@@ -259,9 +220,14 @@ deploy_db() {
         rsync -q -e "$WRAP" "$ROOT/scripts/common/remote-copy.py" "${M_SSH[$i]}:rysteria-gardn-merged/scripts/common/remote-copy.py"
     fi
     if [ "$PUSH_SECRETS" = 1 ]; then push_secrets "$i" "$ROOT/secrets/master.env" "$ROOT/secrets/common.env"; fi
-    if [ "$OFF" = 1 ]; then act "stopping the copier (--leave-off)" && rsh "$i" 'sudo systemctl stop rysteria-db-sync' || true
+    # the master runs here too: built on this Mac (Docker), this machine is too small for it
+    if [ "$BUILD" = 1 ] && [ "$OFF" = 0 ] && act "building and restarting the master (scripts/deploy-master.sh)"; then
+        SSH_KEY="$KEY" "$ROOT/scripts/deploy-master.sh"
+    fi
+    if [ "$OFF" = 1 ]; then act "stopping the copier (--leave-off)" && rsh "$i" 'sudo systemctl stop rysteria-db-sync.timer rysteria-db-sync 2>/dev/null; true' || true
     elif act "restarting the copier service"; then
-        rsh "$i" 'sudo systemctl restart rysteria-db-sync; sleep 3; systemctl is-active rysteria-db-sync; systemctl is-active postgresql'
+        # (a slimmed machine copies from a timer, scripts/oracle-slim-db.sh)
+        rsh "$i" 'u=rysteria-db-sync; systemctl cat $u.timer >/dev/null 2>&1 && u=$u.timer; sudo systemctl restart $u; sleep 3; systemctl is-active $u; systemctl is-active postgresql'
     fi
 }
 

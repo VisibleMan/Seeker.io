@@ -3,8 +3,7 @@
 # Pair of oracle-cloud-init-game.sh (which runs the game servers on another instance).
 #
 # What this machine is for:
-#   * a local PostgreSQL that the master (game instance) talks to over the private VCN network.
-#     Every request is answered here, instantly, and costs nothing.
+#   * a local PostgreSQL that only the master server on this same machine talks to.
 #   * the first time, the local database is CLONED from the online one (remote-copy.py --pull)
 #   * afterwards scripts/common/remote-copy.py --loop (a systemd service) pushes what changed
 #     to the online database in ONE batched request every COPY_INTERVAL_SECONDS (default 30 min).
@@ -12,11 +11,9 @@
 #
 # Runs once as root on first boot: installs + configures PostgreSQL, clones the repo (for
 # remote-copy.py), opens the firewall. Secrets are NOT here. After the instance is up, from your Mac:
-#   scripts/push-secrets.sh opc@<db-public-ip> ~/.ssh/<key>     # needs REMOTE_POSTGRES_URI in master.env
-#   ssh -i ~/.ssh/<key> opc@<db-public-ip> '~/finish-db.sh'     # clone from online + start the sync
-# Do this BEFORE starting the game instance. In the game instance's master.env use:
-#   POSTGRES_URI=postgresql://<PG_USER>:<password>@<this instance PRIVATE ip>:5432/<PG_DB>
-# (the password is printed at the end of /var/log/rysteria-init.log, or set PG_PASSWORD below)
+#   scripts/push-secrets.sh opc@<db-ip> ~/.ssh/<key>     # needs REMOTE_POSTGRES_URI in master.env
+#   ssh -i ~/.ssh/<key> opc@<db-ip> '~/finish-db.sh'     # clone from online + start the sync
+#   scripts/deploy-master.sh                             # builds and installs the master server here
 #
 # Log: /var/log/rysteria-init.log    Done marker: /var/log/rysteria-init.done
 set -uo pipefail
@@ -32,9 +29,6 @@ PG_USER="rysteria"
 PG_DB="rysteria"
 PG_PASSWORD="bc9996e7556b829e6446ccdde40f988ab099046e5d1964ce"   # set so you can put it in the game instance's master.env before this instance even exists.
                                 # (letters/digits only: keep it that way, it goes into a URL and into SQL). Empty = generated at boot
-# Who may connect to PostgreSQL from the network: your VCN CIDR (Networking > VCN > CIDR block).
-# Must be the VCN/subnet of the game instance, never 0.0.0.0/0.
-ALLOWED_CIDR="10.0.0.0/16"
 COPY_INTERVAL_SECONDS=1800      # how often changes are pushed to the online database (batched)
 SWAP_SIZE_GB=2
 
@@ -95,7 +89,7 @@ if ! grep -q '# rysteria' "$PGDATA/postgresql.conf"; then
     cat >> "$PGDATA/postgresql.conf" <<CONF
 
 # rysteria (small machine)
-listen_addresses = '*'          # reachable on the private IP; the firewall + pg_hba limit who
+listen_addresses = 'localhost'  # only this machine: the master server runs here (scripts/deploy-master.sh)
 shared_buffers = ${SHARED_MB}MB
 effective_cache_size = ${CACHE_MB}MB
 max_connections = 20
@@ -117,11 +111,8 @@ fi
 mkdir -p /etc/systemd/system/postgresql.service.d
 printf '[Service]\nOOMScoreAdjust=-800\n' > /etc/systemd/system/postgresql.service.d/oom.conf
 systemctl daemon-reload
-# loopback: password instead of ident; VCN: password only for our role and database
+# loopback: password instead of ident. No network access to PostgreSQL at all.
 sed -i -E 's/^(host\s+all\s+all\s+(127\.0\.0\.1\/32|::1\/128)\s+)ident/\1scram-sha-256/' "$PGDATA/pg_hba.conf"
-if ! grep -q '# rysteria' "$PGDATA/pg_hba.conf"; then
-    printf '\n# rysteria\nhost    %s    %s    %s    scram-sha-256\n' "$PG_DB" "$PG_USER" "$ALLOWED_CIDR" >> "$PGDATA/pg_hba.conf"
-fi
 systemctl enable --now postgresql
 systemctl restart postgresql
 
@@ -144,12 +135,11 @@ if [ ! -d "$INSTALL_DIR/.git" ]; then
 fi
 
 # =====================================================================================
-# 4. FIREWALL: ssh for everyone, PostgreSQL ONLY from ALLOWED_CIDR
-#    (also add TCP 5432 from the same CIDR to the OCI security list / NSG)
+# 4. FIREWALL: ssh only. PostgreSQL is not reachable from the network; the port of the master server is
+#    opened by scripts/oracle-master-service.sh
 # =====================================================================================
 systemctl enable --now firewalld
 firewall-cmd --permanent --add-service=ssh
-firewall-cmd --permanent --add-rich-rule="rule family=ipv4 source address=$ALLOWED_CIDR port port=5432 protocol=tcp accept"
 firewall-cmd --reload
 firewall-cmd --list-all
 
@@ -196,12 +186,10 @@ sudo systemctl enable --now rysteria-db-sync
 sleep 2
 sudo systemctl --no-pager status rysteria-db-sync | head -n 12
 python3 $RC --status
-echo "==> now start the game instance (its POSTGRES_URI points to this machine's PRIVATE ip, port 5432)"
+echo "==> now install the master server here from your Mac: scripts/deploy-master.sh"
 FIN
 chown "$RUN_USER:$RUN_USER" "$HOME_DIR/finish-db.sh"; chmod 755 "$HOME_DIR/finish-db.sh"
 
 touch /var/log/rysteria-init.done
 echo "==> $(date) done."
-echo "==> PRIVATE ip of this instance: $(hostname -I | awk '{print $1}')"
-echo "==> POSTGRES_URI for the game instance's master.env:"
-echo "    postgresql://$PG_USER:$PG_PASSWORD@$(hostname -I | awk '{print $1}'):5432/$PG_DB"
+echo "==> POSTGRES_URI for the master server on this machine: see $HOME_DIR/.local-db-uri"

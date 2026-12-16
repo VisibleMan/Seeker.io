@@ -5,4 +5,4 @@
 [submodule "rysteria"]
     path = rrolf
     url = https://github.com/parshwa282011/rrolf.git
-    brach = gardn-update
+    branch = gardn-update

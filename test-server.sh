@@ -6,7 +6,7 @@
 # nothing done on a test site is saved to an account, and that login does not work on the real game.
 # Only game servers run here (and the web page they are played from): no database, no accounts server.
 #
-#   ./test-server.sh              setup, build, start
+#   ./test-server.sh              setup, build, start: the game servers and the web page
 #   ./test-server.sh setup        install what is needed (Debian/Ubuntu or Fedora/RHEL, asks for sudo)
 #   ./test-server.sh build        build into .test-server/   (several minutes)
 #   ./test-server.sh start        start (stop first if running)
@@ -15,10 +15,14 @@
 # Only one of the two games: add rrolf or gardn, e.g. ./test-server.sh gardn or
 # ./test-server.sh start rrolf (or GAMES=gardn). Without it both are built and started.
 #
-# You need a test key (it starts with rys_t_) from the owner of the game. It is asked for once
-# and kept in .test-server/key, or give it as TEST_KEY=...
+# The first run writes .env (next to this script) with the basics, asking a few questions.
+# Delete it to be asked again. A variable set in the shell wins over the file.
+#
+# You need a test key (it starts with rys_t_) from the owner of the game, as TEST_KEY.
+# GitHub Codespaces: add it once as a Codespaces secret named TEST_KEY (github.com >
+# Settings > Codespaces > Secrets, give it this repository) and run this: no questions.
 # BIOMES="default pvp garden minigames" picks the rrolf servers to run (default: default).
-# Then open http://<this machine>:8080 (gardn: /gardn/). Ports 8080 and 1234-1237 must be reachable.
+# Then open the address it prints. Only port 8080 has to be reachable.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$ROOT/scripts/common/lib.sh"
@@ -29,13 +33,38 @@ source "$ROOT/scripts/common/lib.sh"
 # gardn keeps progress to itself (the master refuses every write of a test key anyway)
 export TEST_SITE=1 MASTER_READONLY=1
 
+ENV_FILE="$ROOT/.env"
+# what .env may set (a variable of the shell wins)
+for k in TEST_KEY GAMES BIOMES LOGIN_URL MASTER_ADDR MASTER_PORT MASTER_TLS_NAME EMSDK_VERSION; do
+    if [ -z "${!k:-}" ]; then
+        v="$(env_get "$ENV_FILE" "$k" | tr -d '"\r'"'")"
+        [ -z "$v" ] || export "$k=$v"
+    fi
+done
+
 MASTER_ADDR="${MASTER_ADDR:-129.146.149.10}"
 MASTER_PORT="${MASTER_PORT:-8443}"
 MASTER_TLS_NAME="${MASTER_TLS_NAME:-master.rysteria.internal}"
 LOGIN_URL="${LOGIN_URL:-https://game.parshwa.blog/link.html}"
-BIOMES="${BIOMES:-default}"
 # the version of the WebAssembly compiler the real servers are built with (newer ones may not build gardn)
 EMSDK_VERSION="${EMSDK_VERSION:-6.0.12}"
+# what was already chosen (shell or .env): the first run does not ask about it
+given_games="${GAMES:-}"
+given_biomes="${BIOMES:-}"
+BIOMES="${BIOMES:-default}"
+
+in_codespace() { [ "${CODESPACES:-}" = true ] && [ -n "${CODESPACE_NAME:-}" ]; }
+
+# the address people open: a codespace gives every port its own
+site_url() {
+    if in_codespace; then
+        echo "https://$CODESPACE_NAME-8080.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev}"
+    else
+        local ip
+        ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        echo "http://${ip:-localhost}:8080"
+    fi
+}
 
 D="$ROOT/.test-server"
 W="$D/work"
@@ -86,6 +115,30 @@ needs() {
     for c in "$@"; do command -v "$c" >/dev/null 2>&1 || die "missing command $c: run ./test-server.sh setup"; done
 }
 
+biome_port() {
+    case "$1" in
+    default) echo 1234 ;;
+    pvp) echo 1235 ;;
+    garden) echo 1236 ;;
+    minigames) echo 1237 ;;
+    esac
+}
+
+# the page answers, and every server is still there after a moment
+check_running() {
+    local f i code=""
+    for i in $(seq 20); do
+        code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health || true)"
+        [ "$code" = 200 ] && break
+        sleep 0.5
+    done
+    [ "$code" = 200 ] || die "the web page does not answer on port 8080, see $D/edge.log"
+    sleep 2
+    for f in "$D"/*.pid; do
+        kill -0 "$(cat "$f")" 2>/dev/null || die "$(basename "$f" .pid) stopped, see ${f%.pid}.log"
+    done
+}
+
 biome_flags() {
     case "$1" in
     default) ;;
@@ -103,7 +156,8 @@ do_setup() {
     . /etc/os-release
     if command -v apt-get >/dev/null 2>&1; then
         log "packages (apt)"
-        $SUDO apt-get update
+        # (a broken extra repository, as some images have, must not stop the setup)
+        $SUDO apt-get update || warn "apt-get update reported errors, going on"
         $SUDO apt-get install -y build-essential clang cmake pkg-config git curl ca-certificates python3 \
             xz-utils default-jre-headless libwebsockets-dev libcurl4-openssl-dev
     elif command -v dnf >/dev/null 2>&1; then
@@ -135,15 +189,18 @@ do_setup() {
         fi
     fi
 
-    if ! command -v emcc >/dev/null 2>&1 && [ ! -d "$HOME/emsdk" ]; then
+    if ! have_emcc; then
         setup_build_env_python
         log "emsdk (WebAssembly compiler) into ~/emsdk"
-        git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+        [ -x "$HOME/emsdk/emsdk" ] || git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
         "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
         "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
     fi
     log "setup done"
 }
+
+# (.emscripten is written last: an interrupted download is taken up again)
+have_emcc() { command -v emcc >/dev/null 2>&1 || [ -f "$HOME/emsdk/.emscripten" ]; }
 
 # emsdk's own programs need the newer python too
 setup_build_env_python() {
@@ -151,6 +208,7 @@ setup_build_env_python() {
     for py in python3.12 python3.11 python3.13; do
         command -v "$py" >/dev/null 2>&1 && { export EMSDK_PYTHON="$(command -v "$py")"; return 0; }
     done
+    return 0 # none: the system's python3 is used
 }
 
 make_build() { # <source> <work> <cmake options...>
@@ -211,23 +269,92 @@ do_build() {
     log "build done"
 }
 
-read_key() {
-    local key="${TEST_KEY:-}"
-    [ -n "$key" ] || { [ -f "$D/key" ] && key="$(cat "$D/key")"; }
-    if [ -z "$key" ]; then
-        read -rsp "Test key (rys_t_...), from the owner of the game: " key </dev/tty
-        echo >&2
+check_key() {
+    case "$1" in
+    rys_t_*) ;;
+    rys_r_*) die "that is a read key (rys_r_). A test site needs a test key (rys_t_): a read key cannot check test logins" ;;
+    *) die "that is not a test key (they start with rys_t_)" ;;
+    esac
+}
+
+ask_key() {
+    local key
+    read -rsp "Test key (rys_t_...), from the owner of the game: " key
+    echo >&2
+    check_key "$key"
+    TEST_KEY="$key"
+}
+
+# .env with the basics for testing, once. In a codespace (or without a terminal) nothing is
+# asked: everything comes from the environment and the defaults
+setup_env() {
+    [ ! -f "$ENV_FILE" ] || return 0
+    local answer key_line="# TEST_KEY comes from the environment"
+    local games="${given_games:-rrolf gardn}" biomes="$BIOMES"
+    if ! in_codespace && [ -t 0 ]; then
+        log "first run: a few questions (Enter takes the answer in [brackets])"
+        if [ -z "${TEST_KEY:-}" ]; then
+            ask_key
+            key_line="TEST_KEY=$TEST_KEY"
+        fi
+        if [ -z "$chosen$given_games" ]; then
+            read -rp "Which game: rrolf, gardn or both [both]: " answer
+            case "$answer" in
+            rrolf | gardn) games="$answer" ;;
+            "" | both) games="rrolf gardn" ;;
+            *) die "answer rrolf, gardn or both" ;;
+            esac
+        fi
+        if [ -z "$given_biomes" ] && [[ "${chosen:-$games}" == *rrolf* ]]; then
+            read -rp "rrolf servers: default pvp garden minigames [default]: " answer
+            biomes="${answer:-default}"
+            for answer in $biomes; do biome_flags "$answer" >/dev/null; done
+        fi
+        GAMES="$games"
+        BIOMES="$biomes"
     fi
-    case "$key" in rys_t_*) ;; *) die "that is not a test key (they start with rys_t_)" ;; esac
-    mkdir -p "$D"
-    (umask 077 && printf '%s\n' "$key" >"$D/key")
-    printf '%s' "$key"
+    (
+        umask 077
+        cat >"$ENV_FILE" <<ENV
+# written by test-server.sh on the first run: change it, or delete it to be asked again
+$key_line
+GAMES=$(echo $games)
+BIOMES=$(echo $biomes)
+ENV
+    )
+    log "wrote $ENV_FILE"
+}
+
+read_key() {
+    if [ -z "${TEST_KEY:-}" ]; then
+        if in_codespace; then
+            die "no TEST_KEY. Add a Codespaces secret named TEST_KEY (github.com > Settings > Codespaces > Secrets, give it this repository), then restart the codespace. Or: export TEST_KEY=rys_t_... and run this again"
+        fi
+        [ -t 0 ] || die "no TEST_KEY: put TEST_KEY=rys_t_... in $ENV_FILE"
+        ask_key
+        printf 'TEST_KEY=%s\n' "$TEST_KEY" >>"$ENV_FILE"
+        chmod 600 "$ENV_FILE"
+    fi
+    check_key "$TEST_KEY"
+}
+
+# something setup installs is missing
+need_setup() {
+    local c
+    for c in git curl cmake make clang pkg-config node npm; do
+        command -v "$c" >/dev/null 2>&1 || return 0
+    done
+    pkg-config --exists libwebsockets || return 0
+    [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || return 0
+    have_emcc || return 0
+    return 1
 }
 
 start_one() { # <name> <folder> <command...>   (the environment is the caller's)
     local name="$1" dir="$2"
     shift 2
-    (cd "$dir" && { nohup "$@" >>"$D/$name.log" 2>&1 & echo $! >"$D/$name.pid"; })
+    # (its own session, so closing the terminal does not end it: Node does not keep to nohup)
+    (cd "$dir" && { setsid nohup "$@" >>"$D/$name.log" 2>&1 </dev/null & echo $! >"$D/$name.pid"; })
     sleep 1
     kill -0 "$(cat "$D/$name.pid")" 2>/dev/null || die "$name stopped right away, see $D/$name.log"
     log "$name started (log: $D/$name.log)"
@@ -269,11 +396,12 @@ do_start() {
         done
     fi
     write_ca
-    local key code b
-    key="$(read_key)"
+    local code b key
+    read_key
+    key="$TEST_KEY"
     code="$(printf 'X-Server-Secret: %s\n' "$key" | curl -s -m 15 -o /dev/null -w '%{http_code}' --cacert "$CA" \
         --connect-to "$MASTER_TLS_NAME:$MASTER_PORT:$MASTER_ADDR:$MASTER_PORT" -H @- "https://$MASTER_TLS_NAME:$MASTER_PORT/health" || true)"
-    [ "$code" = 200 ] || { rm -f "$D/key"; die "the accounts server did not accept this key (answer: $code)"; }
+    [ "$code" = 200 ] || die "could not connect to the accounts server with this key (answer: $code; 401 = the key is wrong or revoked)"
     do_stop
 
     if has_game gardn; then
@@ -294,10 +422,21 @@ do_start() {
         mkdir -p "$client"
         printf '<!DOCTYPE html><meta http-equiv="refresh" content="0; url=/gardn/">\n' >"$client/index.html"
     fi
-    EDGE_PORT=8080 EDGE_BIND=0.0.0.0 CLIENT_DIR="$client" GARDN_PORT=9001 start_one edge "$T/edge" node edge.js
-    local ip
-    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-    log "running: $GAMES. Open http://${ip:-localhost}:8080 (or http://localhost:8080)$(has_game rrolf && has_game gardn && echo '; gardn is at /gardn/')"
+    local rrolf_ports=""
+    if has_game rrolf; then
+        for b in $BIOMES; do rrolf_ports="$rrolf_ports,$(biome_port "$b")"; done
+    fi
+    EDGE_PORT=8080 EDGE_BIND=0.0.0.0 CLIENT_DIR="$client" GARDN_PORT=9001 EDGE_RROLF_PORTS="${rrolf_ports#,}" \
+        start_one edge "$T/edge" node edge.js
+    check_running
+    local url
+    url="$(site_url)"
+    log "running: $GAMES. Open $url"
+    ! { has_game rrolf && has_game gardn; } || log "gardn is at $url/gardn/"
+    if in_codespace; then
+        log "(the address is yours only. To let others in: Ports tab > 8080 > Port Visibility > Public)"
+    fi
+    log "stop with ./test-server.sh stop"
 }
 
 # a command and, if wanted, the game(s): in any order
@@ -312,20 +451,32 @@ for a in "$@"; do
     *) die "$usage" ;;
     esac
 done
-GAMES="$(echo ${chosen:-${GAMES:-rrolf gardn}})"
-for g in $GAMES; do
-    case "$g" in rrolf | gardn) ;; *) die "GAMES is rrolf, gardn or both of them, not $g" ;; esac
-done
+pick_games() {
+    GAMES="$(echo ${chosen:-${GAMES:-rrolf gardn}})"
+    for g in $GAMES; do
+        case "$g" in rrolf | gardn) ;; *) die "GAMES is rrolf, gardn or both of them, not $g" ;; esac
+    done
+}
+pick_games
 
 case "$command" in
 all)
-    { command -v emcc >/dev/null 2>&1 || [ -d "$HOME/emsdk" ]; } || do_setup
+    in_codespace && log "GitHub codespace $CODESPACE_NAME"
+    setup_env
+    pick_games
+    # (fail before a long build, not after it)
+    read_key
+    ! need_setup || do_setup
     do_build
     do_start
     ;;
 setup) do_setup ;;
 build) do_build ;;
-start) do_start ;;
+start)
+    setup_env
+    pick_games
+    do_start
+    ;;
 stop) do_stop ;;
 status) do_status ;;
 *) die "$usage" ;;

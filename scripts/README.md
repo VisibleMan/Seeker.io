@@ -219,3 +219,7 @@ It sets `TEST_SITE=1` (the pages send players to
 * A test key can check test logins, read those players' saves and the leaderboard top. It cannot write, log
   anybody in, reach a public route, pose as a game server, or see real chat and squads.
 
+The first run writes `.env` (ignored by git) with the key and which games to run, asking a few questions.
+**GitHub Codespaces:** add a Codespaces secret named `TEST_KEY` with a test key and run `./test-server.sh`:
+nothing is asked, and it prints the address to open. Everything goes through port 8080 (the web server passes
+`/rrolf-ws/<port>/` on to the rrolf servers), private to you unless the port is made public.

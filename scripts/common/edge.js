@@ -163,23 +163,36 @@ const server = http.createServer((req, res) => {
     }
 });
 
-// websocket upgrades for gardn are forwarded byte for byte
+// rrolf game servers reached through here as /rrolf-ws/<port>/..., only those listed
+// (test-server.sh: one port for the whole test site). Empty everywhere else
+const RROLF_PORTS = new Set((process.env.EDGE_RROLF_PORTS || "").split(/[\s,]+/).filter(Boolean).map(Number));
+
+// websocket upgrades for gardn (and the listed rrolf ports) are forwarded byte for byte
 server.on("upgrade", (req, socket, head) => {
     const p = pathOf(req.url);
-    if (!(p === "/gardn" || p.startsWith("/gardn/"))) {
+    let port = GARDN_PORT, path = null, extra = "";
+    const rrolf = /^\/rrolf-ws\/(\d+)\//.exec(p);
+    if (rrolf && RROLF_PORTS.has(Number(rrolf[1]))) {
+        port = Number(rrolf[1]);
+        path = req.url.slice(rrolf[0].length - 1);
+        // the game server wants to know who is connecting
+        if (!req.headers["x-forwarded-for"]) extra = `X-Forwarded-For: ${socket.remoteAddress}\r\n`;
+    } else if (p === "/gardn" || p.startsWith("/gardn/")) {
+        path = gardnPath(req.url);
+    } else {
         socket.destroy();
         return;
     }
-    const upstream = net.connect(GARDN_PORT, "127.0.0.1", () => {
-        let header = `${req.method} ${gardnPath(req.url)} HTTP/1.1\r\n`;
+    const upstream = net.connect(port, "127.0.0.1", () => {
+        let header = `${req.method} ${path} HTTP/1.1\r\n`;
         for (let i = 0; i < req.rawHeaders.length; i += 2) header += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-        upstream.write(header + "\r\n");
+        upstream.write(header + extra + "\r\n");
         if (head && head.length) upstream.write(head);
         socket.pipe(upstream).pipe(socket);
     });
     // whichever side goes away takes the other with it, or half open sockets pile up
     upstream.on("error", () => {
-        gardnIsDown();
+        if (port === GARDN_PORT) gardnIsDown();
         socket.destroy();
     });
     upstream.on("close", () => socket.destroy());

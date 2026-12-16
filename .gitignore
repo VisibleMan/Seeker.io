@@ -25,3 +25,5 @@ cloudflare/.wrangler/
 
 # test-server.sh: builds, logs and the test key
 .test-server/
+# test-server.sh writes it (it may hold the test key)
+/.env

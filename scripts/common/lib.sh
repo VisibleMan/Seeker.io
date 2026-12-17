@@ -417,10 +417,13 @@ check_secrets_ready() {
     [ -d "$RS_SECRETS_DIR" ] || die "no $RS_SECRETS_DIR: run scripts/$RS_OS/setup.sh first"
     if remote_master; then
         local k
-        for k in MASTER_ADDR MASTER_PORT MASTER_TLS_NAME MASTER_CA WRITE_KEY; do
+        for k in MASTER_ADDR MASTER_PORT WRITE_KEY; do
             [ -n "$(remote_get $k)" ] || die "remote-master.env has no $k"
         done
-        [ -f "$(remote_get MASTER_CA)" ] || die "the master certificate $(remote_get MASTER_CA) is missing"
+        # (MASTER_TLS_NAME and MASTER_CA only when the master has a certificate of its own, as at
+        # its own address and port 8443; at api-game.<domain> the normal certificate is used)
+        [ -z "$(remote_get MASTER_CA)" ] || [ -f "$(remote_get MASTER_CA)" ] ||
+            die "the master certificate $(remote_get MASTER_CA) is missing"
         return 0
     fi
     [ -f "$RS_SECRETS_DIR/master.env" ] || die "missing $RS_SECRETS_DIR/master.env"

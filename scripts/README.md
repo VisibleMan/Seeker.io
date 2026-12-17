@@ -193,16 +193,36 @@ it the build says so and the pages show plain coloured tiles. The Pi gets the ic
 
 The layout the Oracle machines run now:
 
-* **db machine** (its own reserved public IP): PostgreSQL (localhost only) and the master server. Port 8443 is the
-  master over TLS (every request needs an API key); port 443 is nginx for `api-game.<domain>`, Cloudflare only
-  (`oracle-master-web.sh`). `deploy-master.sh` builds and installs the master (`oracle-master-service.sh` runs
-  there), `make-master-certs.sh` makes its certificate, `oracle-slim-db.sh` turns off what the machine does not need.
+* **db machine** (its own reserved public IP): PostgreSQL (localhost only) and the master server. Port 443 is
+  nginx for `api-game.<domain>`, Cloudflare only (`oracle-master-web.sh`): the website's calls go to the master's
+  local port, and `/srv/` and `/ws` (the game servers, with their API key) to the master's own TLS port on this
+  machine, where every request needs a key. So game servers and test servers reach the master through
+  `https://api-game.<domain>`, and so does every game machine. The TLS port itself (8443) is closed to the outside
+  (firewall and `rysteria-master-nsg` in Oracle); nginx reaches it on 127.0.0.1. A way back if api-game or
+  Cloudflare are down: `oracle-master-web.sh --open-8443` and add the 8443 rule to the NSG again, then point
+  `remote-master.env` of the game machine at `MASTER_ADDR=<db public IP>`, `MASTER_PORT=8443`,
+  `MASTER_TLS_NAME=master.rysteria.internal` and `MASTER_CA=<master-ca.pem>`. `deploy-master.sh` builds and installs the master (`oracle-master-service.sh`
+  runs there), `make-master-certs.sh` makes its certificate, `oracle-slim-db.sh` turns off what the machine does
+  not need.
+* **data drive** of the db machine (`oracle-data-volumes.sh`): one 50 GB block volume (Oracle's smallest) split
+  into `parshwa-data` (30 GB, `/srv/parshwa-data`: all of PostgreSQL, so the master's, potd's and the game data)
+  and `seeker-data` (20 GB, `/srv/seeker-data`: the PostgreSQL tablespace `seeker_data`, see "table prefix").
+  Both are in fstab with `nofail`; PostgreSQL waits for them (`RequiresMountsFor`).
 * **game machines**: game servers, gardn, the web edge, nginx and `common/host-agent.js` (starts an rrolf
   server when the master asks; at most `ON_DEMAND_MAX` = 2 run at once).
 * **keys**: `admin-ui.sh` opens the key page through SSH (passcode). Each game machine gets one "read and write"
   key (game servers) and one "read only" key (nginx). Revoking a key disconnects what uses it.
 
-Open ports on the db machine: 22, 443, 8443 (`rysteria-master-nsg` in Oracle allows 8443).
+* **table prefix** (key page, test keys only): a test key may have its own tables, e.g. prefix `SEEKER`: it reads
+  the accounts like any test key (read only: the accounts are never written for it) and its saves, rrolf
+  progress, crash backups and leaderboards live in `rysteria."SEEKER_players"`, `gardn."SEEKER_saves"`,
+  `gardn."SEEKER_crash_backups"` and `leaderboards."SEEKER_entries"`, in the tablespace named for the prefix in
+  `PREFIX_TABLESPACES` of `master.env` (`SEEKER:seeker_data`, so on the 20 GB drive). The same account can play on
+  the main servers and on that game at once; their data never mixes. The key can write only there (saves, boards,
+  rrolf saves) but still not chat, use squads, the directory or start servers. The tables are made when the
+  prefix is set (and at start); deleting an account deletes its rows there too (foreign keys).
+
+Open ports on the db machine: 22 and 443.
 
 A new game machine: make its two keys, run `connect-game-host.sh <user@host>`, add it to
 `secrets/oracle.conf`, then `quick-deploy-oracle.sh`. Only ports 22 and 443 need to be open on it.
@@ -212,7 +232,11 @@ A new game machine: make its two keys, run `connect-game-host.sh <user@host>`, a
 `./test-server.sh` (repository root, Linux) builds and runs a test copy of the game servers for anybody with a
 **test key** (make one on the key page, type "Test"). `./test-server.sh rrolf` or `gardn` builds and runs only that game.
 It sets `TEST_SITE=1` (the pages send players to
-`game.<domain>/link.html` to log in) and `MASTER_READONLY=1` (gardn keeps progress to itself).
+`game.<domain>/link.html` to log in) and `MASTER_READONLY=1` (gardn keeps progress to itself). Everything that
+needs the accounts server goes to `https://api-game.<domain>` (the servers with the key, the pages for the
+leaderboards: `API_URL`); `MASTER_ADDR` / `MASTER_PORT` (and `MASTER_TLS_NAME`, `MASTER_CA_FILE` for a private
+one) change that. A key with a **table prefix** is a game of its own: run it with `TEST_SAVES=1` and the saves
+go to its tables on the accounts server instead of staying in memory.
 
 * The real site hands the test site a **test login**: one day, good only with a test key, refused by real servers,
   ended by a password change or "log out everywhere". PL-T and PL-P never leave the real site.

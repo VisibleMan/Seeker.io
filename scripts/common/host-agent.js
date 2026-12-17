@@ -31,8 +31,9 @@ let wait = 1000;
 function connect() {
     const ws = new WebSocket(`wss://${process.env.MASTER_ADDR}:${process.env.MASTER_PORT || 443}/ws`, "g", {
         headers: { "x-server-secret": process.env.SERVER_SECRET },
-        ca: fs.readFileSync(process.env.MASTER_CA),
-        servername: process.env.MASTER_TLS_NAME,
+        // (a master with a certificate of its own: its authority and name. At api-game.<domain> neither)
+        ca: process.env.MASTER_CA ? fs.readFileSync(process.env.MASTER_CA) : undefined,
+        servername: process.env.MASTER_TLS_NAME || process.env.MASTER_ADDR,
         maxPayload: 1024 * 1024,
         handshakeTimeout: 10000,
     });

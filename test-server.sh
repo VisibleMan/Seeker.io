@@ -5,6 +5,8 @@
 # and hands your site a login that lasts one day. Your servers can read their saves and nothing else:
 # nothing done on a test site is saved to an account, and that login does not work on the real game.
 # Only game servers run here (and the web page they are played from): no database, no accounts server.
+# Everything that needs the accounts server goes to https://api-game.parshwa.blog (the servers with
+# your key, the pages for the leaderboards), unless you say otherwise (MASTER_ADDR, API_URL in .env).
 #
 #   ./test-server.sh              setup, build, start: the game servers and the web page
 #   ./test-server.sh setup        install what is needed (Debian/Ubuntu or Fedora/RHEL, asks for sudo)
@@ -22,6 +24,7 @@
 # GitHub Codespaces: add it once as a Codespaces secret named TEST_KEY (github.com >
 # Settings > Codespaces > Secrets, give it this repository) and run this: no questions.
 # BIOMES="default pvp garden minigames" picks the rrolf servers to run (default: default).
+# TEST_SAVES=1 (only for a key the owner gave tables of its own): saves go to those tables.
 # Then open the address it prints. Only port 8080 has to be reachable.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,23 +32,33 @@ source "$ROOT/scripts/common/lib.sh"
 
 [ "$(uname -s)" = Linux ] || die "this runs on Linux only"
 
-# the two switches of a test build: the pages send players to the real site to log in, and
-# gardn keeps progress to itself (the master refuses every write of a test key anyway)
-export TEST_SITE=1 MASTER_READONLY=1
+# the switch of a test build: the pages send players to the real site to log in
+export TEST_SITE=1
 
 ENV_FILE="$ROOT/.env"
 # what .env may set (a variable of the shell wins)
-for k in TEST_KEY GAMES BIOMES LOGIN_URL MASTER_ADDR MASTER_PORT MASTER_TLS_NAME EMSDK_VERSION; do
+for k in TEST_KEY TEST_SAVES GAMES BIOMES LOGIN_URL API_URL MASTER_ADDR MASTER_PORT MASTER_TLS_NAME EMSDK_VERSION; do
     if [ -z "${!k:-}" ]; then
         v="$(env_get "$ENV_FILE" "$k" | tr -d '"\r'"'")"
         [ -z "$v" ] || export "$k=$v"
     fi
 done
 
-MASTER_ADDR="${MASTER_ADDR:-129.146.149.10}"
-MASTER_PORT="${MASTER_PORT:-8443}"
-MASTER_TLS_NAME="${MASTER_TLS_NAME:-master.rysteria.internal}"
+# where the servers reach the accounts server: its public name, with a normal certificate. (Another
+# one, for work on this script: MASTER_ADDR, MASTER_PORT, and when its certificate carries another
+# name or is signed by your own authority MASTER_TLS_NAME and MASTER_CA_FILE)
+# A test key only reads: gardn keeps the progress to itself. A key that the owner of the accounts
+# server gave its own tables (a "table prefix") is a game of its own: TEST_SAVES=1 and the saves,
+# progress and boards go to those tables
+export MASTER_READONLY=1
+[ "${TEST_SAVES:-0}" != 1 ] || export MASTER_READONLY=0
+
+MASTER_ADDR="${MASTER_ADDR:-api-game.parshwa.blog}"
+MASTER_PORT="${MASTER_PORT:-443}"
+MASTER_TLS_NAME="${MASTER_TLS_NAME:-}"
 LOGIN_URL="${LOGIN_URL:-https://game.parshwa.blog/link.html}"
+# what the pages (the browser) ask for the boards
+API_URL="${API_URL:-https://api-game.parshwa.blog}"
 # the version of the WebAssembly compiler the real servers are built with (newer ones may not build gardn)
 EMSDK_VERSION="${EMSDK_VERSION:-6.0.12}"
 # what was already chosen (shell or .env): the first run does not ask about it
@@ -71,38 +84,12 @@ W="$D/work"
 T="$D/site"
 CA="$D/master-ca.pem"
 
-# the certificate of the accounts server (public): it is checked, so nobody can pose as it
+# a certificate authority of your own for the accounts server (MASTER_CA_FILE); without one the
+# system's are used
 write_ca() {
     mkdir -p "$D"
-    # (MASTER_CA_FILE: another accounts server, for work on this script)
-    [ -z "${MASTER_CA_FILE:-}" ] || { cp "$MASTER_CA_FILE" "$CA"; return 0; }
-    cat >"$CA" <<'PEM'
------BEGIN CERTIFICATE-----
-MIIEKzCCApOgAwIBAgIUMHkVQGAg6jLOUyLGn6tnaGEnrjMwDQYJKoZIhvcNAQEL
-BQAwHTEbMBkGA1UEAwwScnlzdGVyaWEgbWFzdGVyIENBMB4XDTI2MTIxNjEyNDYy
-MVoXDTM2MTIxMzEyNDYyMVowHTEbMBkGA1UEAwwScnlzdGVyaWEgbWFzdGVyIENB
-MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAlJPuM/5Gw8/KOHp0YRLy
-clSUNnb4dG97f4iVJcZKzsQyfA18ogx6qODM511epzQYxQz/f5qhCwA1vNVUramo
-3ykoSsQ0ckfSbqN1GBZ1XjSdRAkyDCvW0BQHTcyaMGSY4+T70TpXwyBJSpMQALVu
-B+1Q/Jfu+lZHe4DiCD5IDMLp89PjC5MZc6zVxFvJnP4CSaap7VmHYORKS8JB/dg5
-ljyuT/tsyHKGIjYxps/6ZMT4g0PuByyCLn+jYK29zVVRNaM3AkTfFTEruPCD4anL
-3kpkXeKZkOjRklEczIGd3CwSExvYQebcR+DbaNL/HLFGczQJ7hlic8HvoNKilIB2
-8laxk3zcEuIDDz1Y+rNmYLjif2wbGcYn3MY1n3DTWZ1JLZt5DKysmtgvliEgdCBN
-2B6iFzthyYV4I0Dxw7lTTmKBWHs5hWqqXEDRnfMCGDdY25IAJYdp3pymsUV/Mi66
-yplpnpfMiFoUF8kWdSK9qowjD/uUGkBezDPGmOpo6ilVAgMBAAGjYzBhMB0GA1Ud
-DgQWBBSDh3Wquum19XyjnDfZHAJ5RczjnzAfBgNVHSMEGDAWgBSDh3Wquum19Xyj
-nDfZHAJ5RczjnzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDANBgkq
-hkiG9w0BAQsFAAOCAYEAfuhvrhh0VQQsySW727lld0sjyDkvQqoCg4TAeqzq3Zzx
-kXe81MMKRwnSaJCXnX74V5sqFZs3c2zHdRmHfeVxiG0aZbM195xbap1pbJuaJPuO
-e3JW5tlFgVT/O7DKBwR7O9BZxFL08l2pCtEpJ1fCGwEFuwmGkaZow7sYImSnclH+
-3CwK1pmH42KIqLC3vTAT/2A0SQBA0SUgD7OH4qJvGIxiUX/Cdspf5qXtEWARONXG
-V/IjvSeiuo7kil/1/zrWA81bFRD56jsVYDYQVdPWwlV/NZ82IVCrkzWT4z31tEw7
-2+xBaRsF2FgKijmRRKQ9powr8NxU38C4ahl3J/JFBAj9Ja2IJdsA90psMwBn/UWD
-cVUqzKdHnG31n6Bt/EWNLv52sfc713UgMPQVC23HmhLNnlFW3QmBo9ogHZCv/VBP
-qKhnm1+heKCd8ovTSUV1Tsuymjq7NWDLgjYEnzB8TCMzj/dg+iz+/rWLhJbTNi9W
-txEoLMI+ibr4FYThLDWE
------END CERTIFICATE-----
-PEM
+    rm -f "$CA"
+    [ -z "${MASTER_CA_FILE:-}" ] || cp "$MASTER_CA_FILE" "$CA"
 }
 
 has_game() {
@@ -243,7 +230,8 @@ do_build() {
 
         log "rrolf client"
         make_build "$ROOT/rrolf/Client" "$W/rrolf-client" -UPDEV -DWASM_BUILD=1 -DDEBUG_BUILD=0 \
-            -DCMAKE_C_FLAGS=-DEMSCRIPTEN -DTEST_SITE="$TEST_SITE" "-DTEST_LOGIN_URL=$LOGIN_URL"
+            -DCMAKE_C_FLAGS=-DEMSCRIPTEN -DTEST_SITE="$TEST_SITE" "-DTEST_LOGIN_URL=$LOGIN_URL" \
+            "-DRR_API_URL=${API_URL%/}/"
         cp -R "$ROOT/rrolf/Client/public/." "$T/client/"
         cp "$W/rrolf-client/rrolf-client.js" "$W/rrolf-client/rrolf-client.wasm" "$T/client/"
     fi
@@ -258,6 +246,7 @@ do_build() {
             "$W/gardn-client/gardn-client.js" "$W/gardn-client/gardn-client.wasm" "$T/gardn/"
         sed -e "s/const versionHash = '0';/const versionHash = '$version';/" \
             -e "s|const testLogin = '';|const testLogin = '$LOGIN_URL';|" \
+            -e "s|const testApi = '';|const testApi = '${API_URL%/}';|" \
             "$ROOT/gardn/Client/public/index.html" >"$T/gardn/index.html"
         grep -qF "const testLogin = '$LOGIN_URL';" "$T/gardn/index.html" || die "could not set the login page in gardn's index.html"
         if [ ! -d "$T/gardn/node_modules/ws" ]; then
@@ -399,19 +388,25 @@ do_start() {
     local code b key
     read_key
     key="$TEST_KEY"
-    code="$(printf 'X-Server-Secret: %s\n' "$key" | curl -s -m 15 -o /dev/null -w '%{http_code}' --cacert "$CA" \
-        --connect-to "$MASTER_TLS_NAME:$MASTER_PORT:$MASTER_ADDR:$MASTER_PORT" -H @- "https://$MASTER_TLS_NAME:$MASTER_PORT/health" || true)"
-    [ "$code" = 200 ] || die "could not connect to the accounts server with this key (answer: $code; 401 = the key is wrong or revoked)"
+    # (the key is checked on a route that asks for it: the page /health answers anybody)
+    local curl_tls=()
+    [ ! -f "$CA" ] || curl_tls+=(--cacert "$CA")
+    [ -z "$MASTER_TLS_NAME" ] || curl_tls+=(--connect-to "$MASTER_TLS_NAME:$MASTER_PORT:$MASTER_ADDR:$MASTER_PORT")
+    code="$(printf 'X-Server-Secret: %s\n' "$key" | curl -s -m 15 -o /dev/null -w '%{http_code}' ${curl_tls[@]+"${curl_tls[@]}"} \
+        -H @- "https://${MASTER_TLS_NAME:-$MASTER_ADDR}:$MASTER_PORT/srv/leaderboard/top?board=test-server" || true)"
+    [ "$code" = 200 ] || die "could not connect to the accounts server with this key (answer: $code; 401 = the key is wrong or revoked, 000 = no connection)"
+    local master_ca=""
+    [ ! -f "$CA" ] || master_ca="$CA"
     do_stop
 
     if has_game gardn; then
-        MASTER_URL="https://$MASTER_ADDR:$MASTER_PORT" MASTER_TLS_NAME="$MASTER_TLS_NAME" MASTER_CA="$CA" \
+        MASTER_URL="https://$MASTER_ADDR:$MASTER_PORT" MASTER_TLS_NAME="$MASTER_TLS_NAME" MASTER_CA="$master_ca" \
             SERVER_SECRET="$key" start_one gardn "$T/gardn" node gardn-server.js
     fi
     if has_game rrolf; then
         for b in $BIOMES; do
             RR_API_HOST="$MASTER_ADDR" RR_API_PORT="$MASTER_PORT" RR_API_TLS=1 RR_API_TLS_NAME="$MASTER_TLS_NAME" \
-                RR_API_CA="$CA" SERVER_SECRET="$key" RR_SERVER_NAME="test-$b" \
+                RR_API_CA="$master_ca" SERVER_SECRET="$key" RR_SERVER_NAME="test-$b" \
                 start_one "rrolf-$b" "$T/rrolf-$b" ./rrolf-server
         done
     fi

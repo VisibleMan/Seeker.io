@@ -51,31 +51,19 @@ tmp="$(mktemp)"
     echo "}"
     awk '$1 !~ /^#/ && NF >= 5 && $4 ~ /^[0-9]+$/ && $5 != "-" { print $2, $4, $5 }' scripts/common/servers.conf |
         while read -r kind port hosts; do
+            # the master is on the db machine, which has the name api-game.<domain> in the DNS itself
+            # (nginx there, Cloudflare only): nothing of it is answered here
+            if [ "$kind" = master ] && [ "$remote" = 1 ]; then continue; fi
             names=""
             IFS=',' read -ra hs <<<"$hosts"
             for h in "${hs[@]}"; do names="${names:+$names, }$h.$DOMAIN"; done
             echo
             echo "$names {"
             echo "	import rys_site"
-            if [ "$kind" = master ] && [ "$remote" = 1 ]; then
-                sudo install -m 644 "$(rget MASTER_CA)" /etc/caddy/rysteria-master-ca.pem
-                echo "	@rys_blocked path /srv/* /ws /api/*"
-                echo "	respond @rys_blocked 404"
-                echo "	reverse_proxy https://$(rget MASTER_ADDR):$(rget MASTER_PORT) {"
-                echo "		header_up Host {host}"
-                echo "		header_up X-Proxy-Key $(rget READ_KEY)"
-                echo "		header_up -X-Server-Secret"
-                echo "		transport http {"
-                echo "			tls_trusted_ca_certs /etc/caddy/rysteria-master-ca.pem"
-                echo "			tls_server_name $(rget MASTER_TLS_NAME)"
-                echo "		}"
-                echo "	}"
-            else
-                [ "$kind" != master ] || port="$master_port"
-                echo "	reverse_proxy 127.0.0.1:$port {"
-                echo "		flush_interval -1"
-                echo "	}"
-            fi
+            [ "$kind" != master ] || port="$master_port"
+            echo "	reverse_proxy 127.0.0.1:$port {"
+            echo "		flush_interval -1"
+            echo "	}"
             echo "}"
         done
 } >"$tmp"

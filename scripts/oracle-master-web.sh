@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
 # Runs ON the database machine (public IP): the two public doors of the master.
 #
-#   443   nginx, for the website: api-game.<domain>. Only Cloudflare is answered. Browsers have no API
-#         key, so nginx passes them to the master's local port; the routes of the game servers are refused.
-#   8443  the master itself over TLS, for game machines anywhere. Every request needs an API key.
+#   443   nginx, for api-game.<domain>. Only Cloudflare is answered. Browsers have no API key, so nginx
+#         passes them to the master's local port. The routes of the game servers (/srv/ and the
+#         websocket /ws) go to the master's own TLS port on this machine, where every request needs an
+#         API key: so game servers and test servers reach the master through this name too.
+#   8443  the master itself over TLS. Closed on the firewall (everything reaches it through the name
+#         above; nginx talks to it on 127.0.0.1). `--open-8443` opens it again (a way back if
+#         api-game or Cloudflare are down; also add the rule to rysteria-master-nsg in Oracle).
 #
 #   sudo scripts/oracle-master-web.sh [domain]      (default parshwa.blog)
+#   sudo scripts/oracle-master-web.sh --open-8443 [domain]
 #
 # PostgreSQL (5432), the key page (55560) and the local port (55554) stay on 127.0.0.1.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+OPEN_8443=0
+if [ "${1:-}" = "--open-8443" ]; then OPEN_8443=1; shift; fi
+[ "${1:-}" = "--close-8443" ] && shift   # (what it did is now the default)
 DOMAIN="${1:-parshwa.blog}"
 HOST="api-game.$DOMAIN"
+# the master's own certificate authority (public): nginx checks the master's TLS port with it
+CA_SRC="$(getent passwd "${SUDO_USER:-opc}" | cut -d: -f6)/.rysteria-secrets/tls/ca.pem"
+CA=/etc/nginx/rysteria-master-ca.pem
 CERT=/etc/nginx/rysteria-selfsigned.pem
 KEY=/etc/nginx/rysteria-selfsigned.key
 
@@ -20,6 +31,8 @@ if ! command -v nginx >/dev/null 2>&1; then
     dnf -y -q --disablerepo='*' --enablerepo=ol9_baseos_latest --enablerepo=ol9_appstream \
         --setopt=install_weak_deps=False --setopt=keepcache=0 install nginx openssl
 fi
+
+install -m 644 "$CA_SRC" "$CA"
 
 if [ ! -f "$CERT" ]; then
     # (Cloudflare SSL mode "Full" accepts it; put a Cloudflare Origin certificate here for "Full (strict)")
@@ -52,9 +65,34 @@ server {
     ssl_certificate_key $KEY;
     ssl_protocols TLSv1.2 TLSv1.3;
     client_max_body_size 1m;
-    # for the game servers only
-    location /srv/ { return 404; }
-    location = /ws { return 404; }
+    # the game servers and test servers, with their API key (the master asks for it, on its TLS port).
+    # X-Proxy-Key is emptied: nobody may pass as the web server in front of the master
+    location /srv/ {
+        proxy_pass https://127.0.0.1:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Host master.rysteria.internal;
+        proxy_set_header Connection "";
+        proxy_set_header X-Proxy-Key "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name master.rysteria.internal;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate $CA;
+    }
+    location = /ws {
+        proxy_pass https://127.0.0.1:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Host master.rysteria.internal;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header X-Proxy-Key "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name master.rysteria.internal;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate $CA;
+        # (the master pings every 30 seconds, so a quiet server is not cut)
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
     location /api/ { return 404; }
     location / {
         proxy_pass http://127.0.0.1:55554;
@@ -76,7 +114,15 @@ systemctl enable nginx >/dev/null 2>&1
 systemctl restart nginx
 
 firewall-cmd -q --permanent --add-port=443/tcp
-firewall-cmd -q --permanent --add-port=8443/tcp
+if [ "$OPEN_8443" = 1 ]; then
+    firewall-cmd -q --permanent --add-port=8443/tcp
+else
+    firewall-cmd -q --permanent --remove-port=8443/tcp || true
+fi
 firewall-cmd -q --permanent --remove-rich-rule='rule family=ipv4 source address=10.0.1.0/24 port port=8443 protocol=tcp accept' || true
 firewall-cmd -q --reload
-echo "done: nginx serves $HOST on 443 (Cloudflare only), the master answers on 8443 (keys only)"
+if [ "$OPEN_8443" = 1 ]; then
+    echo "done: nginx serves $HOST on 443 (Cloudflare only), the master answers on 8443 too (keys only)"
+else
+    echo "done: nginx serves $HOST on 443 (Cloudflare only), keys work there; 8443 is closed on the firewall"
+fi

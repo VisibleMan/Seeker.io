@@ -60,8 +60,9 @@ ProtectHome=read-only
 [Install]
 WantedBy=multi-user.target
 EOF
-# public: every request needs an API key
-sudo firewall-cmd -q --permanent --add-port=8443/tcp
+# the TLS port is not open to the outside: everything comes through nginx (oracle-master-web.sh,
+# api-game.<domain>), which reaches it on 127.0.0.1 (every request there needs an API key)
+sudo firewall-cmd -q --permanent --remove-port=8443/tcp 2>/dev/null || true
 sudo firewall-cmd -q --reload
 sudo systemctl daemon-reload
 sudo systemctl enable rysteria-master >/dev/null 2>&1

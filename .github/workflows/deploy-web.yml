@@ -34,7 +34,7 @@ jobs:
           version: latest         # pin the version you build with on your Mac if this ever fails
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
       - name: Build the website
         env:
           # what the clients are built to talk to (the same as GARDN_WS_URL and CLIENT_API_URL in common.env)

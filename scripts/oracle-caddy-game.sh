@@ -20,13 +20,18 @@ DOMAIN="$(sed -n 's/^DOMAIN=//p' "$S/common.env")"
 [ -n "$DOMAIN" ] || { echo "DOMAIN is not set in $S/common.env" >&2; exit 1; }
 CADDY="$(command -v caddy)" || { echo "caddy is not installed" >&2; exit 1; }
 
+# the game hostnames only, never a wildcard: Caddy treats a loaded certificate that matches a name as
+# "already has one" and would stop getting its own certificates for api/vault/vault-api (Cloudflare 525)
+gnames="$(awk -v d="$DOMAIN" '$1 !~ /^#/ && NF >= 5 && $4 ~ /^[0-9]+$/ && $5 != "-" { n = split($5, a, ","); for (i = 1; i <= n; i++) print a[i] "." d }' scripts/common/servers.conf | sort -u)"
 cert=/etc/caddy/rysteria-origin.pem key=/etc/caddy/rysteria-origin.key
 if ! sudo test -f "$cert" || ! sudo test -f "$key"; then
     cert=/etc/caddy/rysteria-selfsigned.pem; key=/etc/caddy/rysteria-selfsigned.key
-    if ! sudo test -f "$cert" || ! sudo openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -q "\*\.$DOMAIN"; then
-        echo "==> making a self-signed certificate for *.$DOMAIN (10 years)"
+    san="$(echo "$gnames" | sed 's/^/DNS:/' | paste -sd, -)"
+    have="$(sudo openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | tr -d ' ' | tr ',' '\n' | sed 's/^DNS://' | sort -u || true)"
+    if ! sudo test -f "$cert" || [ "$have" != "$(echo "$gnames" | sort -u)" ]; then
+        echo "==> making a self-signed certificate for the game hostnames (10 years)"
         sudo openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout "$key" -out "$cert" \
-            -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:*.$DOMAIN,DNS:$DOMAIN" 2>/dev/null
+            -subj "/CN=game.$DOMAIN" -addext "subjectAltName=$san" 2>/dev/null
     fi
 fi
 sudo chown root:caddy "$cert" "$key"; sudo chmod 640 "$cert" "$key"

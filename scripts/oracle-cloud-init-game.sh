@@ -78,9 +78,21 @@ for pkg in libwebsockets-devel libsodium-devel mongo-c-driver-devel; do
     dnf -y install "$pkg" || echo "!! could not install $pkg"
 done
 
-# Node.js 20 (gardn host + edge use global fetch)
-dnf -y module enable nodejs:20 || true
-dnf -y install nodejs npm || echo "!! could not install nodejs"
+# Node.js 26 (gardn host + edge use global fetch): the official build, checked against nodejs.org's SHA-256
+# (the same as scripts/install-node.sh, which is not on the machine yet: this script runs before the clone;
+# the dnf streams stop at older versions)
+dnf -y install xz tar || true
+NODE_V=v26.15.1; case "$(uname -m)" in x86_64) NODE_A=x64 ;; *) NODE_A=arm64 ;; esac
+NODE_N="node-$NODE_V-linux-$NODE_A"; NODE_T="$(mktemp -d)"
+if curl -fsSL -o "$NODE_T/$NODE_N.tar.xz" "https://nodejs.org/dist/$NODE_V/$NODE_N.tar.xz" &&
+    curl -fsSL -o "$NODE_T/SHASUMS256.txt" "https://nodejs.org/dist/$NODE_V/SHASUMS256.txt" &&
+    (cd "$NODE_T" && grep " $NODE_N.tar.xz\$" SHASUMS256.txt | sha256sum -c -); then
+    mkdir -p /usr/local/lib/nodejs && tar -xJf "$NODE_T/$NODE_N.tar.xz" -C /usr/local/lib/nodejs
+    for b in node npm npx; do ln -sfn "/usr/local/lib/nodejs/$NODE_N/bin/$b" "/usr/local/bin/$b"; done
+else
+    echo "!! could not install nodejs $NODE_V"
+fi
+rm -rf "$NODE_T"
 
 # Chromium (headless): scripts/gen-icons.mjs draws the petal pictures of the stats pages with it (build.sh)
 dnf -y install chromium || echo "!! could not install chromium: the stats pages get plain tiles"

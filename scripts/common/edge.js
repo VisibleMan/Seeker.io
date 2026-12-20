@@ -1,7 +1,9 @@
 // Public web server for game.<domain>.
 //   /          the rrolf client (static files from CLIENT_DIR)
-//   /login, /signup      log in, sign up, confirm the email, reset (login.html); both games send
-//                        everybody without a valid login here
+//   /login, /signup      log in, sign up, confirm the email, reset (login.html); a browser
+//                        with no login at all plays as a guest (nothing saved) instead
+//   /robots.txt, /sitemap.xml, /ads.txt, /site.webmanifest, /og-image.png   for search engines and link
+//                        previews (next to the client)
 //   /account             link Discord/Google/Apple, add an email, delete the account (account.html)
 //   /privacy, /terms     privacy policy and terms of service (Google/Apple/store listings ask for URLs)
 //   /leaderboard         Parteria leaderboards (leaderboard.html next to the client)
@@ -60,6 +62,8 @@ const TYPES = {
     ".ico": "image/x-icon",
     ".json": "application/json",
     ".txt": "text/plain; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
 };
 
 // pages of ours, by path. The gardn ones sit under /gardn/ but are not gardn's
